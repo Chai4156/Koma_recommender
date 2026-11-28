@@ -110,18 +110,10 @@ export class ApiClientError extends Error {
 // 2. ENVIRONMENT & MOCK FIXTURES (maps to src/fixtures.ts)
 // ============================================================================
 
-const readEnv = (key: string): string | undefined => {
-  try {
-    const meta = import.meta as unknown as { env?: Record<string, string | undefined> };
-    return meta?.env?.[key];
-  } catch {
-    return undefined;
-  }
-};
-
-const API_BASE_URL = (readEnv('VITE_API_URL') || '').replace(/\/+$/, '');
+// Vite only statically replaces literal `import.meta.env.VITE_*` references at build time.
+const API_BASE_URL = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
 // Mock mode is strictly opt-in via VITE_MOCK=1
-const IS_MOCK_MODE = readEnv('VITE_MOCK') === '1';
+const IS_MOCK_MODE = import.meta.env.VITE_MOCK === '1';
 
 const AGE_STORAGE_KEY = 'koma_age_confirmed_18';
 const THEME_STORAGE_KEY = 'koma_theme';
