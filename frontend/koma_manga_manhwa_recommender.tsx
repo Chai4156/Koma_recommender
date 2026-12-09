@@ -194,10 +194,14 @@ const DEFAULT_FILTERS: Filters = {
   format: 'any',
 };
 
-const EXAMPLE_PLACEHOLDERS: [string, string] = [
-  'regression revenge story of a betrayed tycoon',
+const EXAMPLE_PLACEHOLDERS: string[] = [
+  'a light romance story',
   "like Omniscient Reader's Viewpoint but with a female lead",
-];
+  'Female lead falls in love with male lead first',
+  'phsycological thrillers with many leads',
+  'a well grounded story based on modern world',
+  'no weak leads in the story and no overpowered characters with valid power scaling',
+  'a cute and light hearted read'];
 
 const HERO_POSTER_WALL: string[] = [
   '/posters/01_solo_leveling.jpg',
