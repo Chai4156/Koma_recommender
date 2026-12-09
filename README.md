@@ -8,17 +8,20 @@ A manga, manhwa, and manhua recommender that turns a plain English craving into 
 ![SQLite FTS5](https://img.shields.io/badge/SQLite-FTS5-003B57)
 ![CC BY-NC-SA 4.0](https://img.shields.io/badge/Data-CC%20BY--NC--SA%204.0-2EA44F)
 
-Demo: `[LIVE_DEMO_URL]`
+<img width="1131" height="876" alt="image" src="https://github.com/user-attachments/assets/9d4dbef7-2f51-4453-96bb-658d9c73eaf8" />
+
+
+Demo: [komarec link](https://komarec.netlify.app)
 
 ## The problem
 
 I love stories, and finding the next good manga, manhwa, or manhua takes way more work than it should.
 
-Most sites recycle whatever is already popular. Japanese manga dominates every feed, while Korean manhwa, Chinese manhua, older completed runs, and niche picks get buried — or quietly axed because nobody talked about them while they ran.
+Most sites recycle whatever is already popular. Japanese manga and some recent korean manhwa dominates every feed, while many Korean manhwa, Chinese manhua, older completed runs, and niche picks get buried — or quietly axed because nobody talked about them while they ran.
 
 So you end up on Reddit. Readers there actually have great taste when they reply, and skimming five threads can hand you two gems. Just as often, your post sits unanswered, gets a reply three days late, or gets brushed off with "just Google it" — which hands back generic lists unless you already search like a power user. Good recommenders exist; they just aren't waiting on call when you finish a series at 2 a.m.
 
-Checkbox tag filters don't solve this either. Nobody thinks in database slugs; you think *"a betrayed tycoon gets a second chance and takes revenge"*. Even then, you hit practical walls: the pick turns out to be a oneshot, has no official English release, or jumps straight into explicit 18+ scenes you never wanted.
+Checkbox tag filters don't solve this either. Nobody thinks in database slugs; you think *action manhwa with actual world building"*. Even then, you hit practical walls: the pick turns out to be a oneshot, has no official English release, or jumps straight into explicit 18+ scenes you never wanted.
 
 More people should read real stories instead of recycled lists, so I built Koma to bridge that gap.
 
@@ -35,8 +38,8 @@ Describe what you feel like reading (plus up to three series you liked), and Kom
 Across all origins (`All`, `124 ms`), Japanese horror *Shiki* takes slot #5; flipping to `Manhwa` swaps it for *Bastard* in `62 ms` with zero extra AI calls.
 
 ## Screenshots
-
-`[SCREENSHOT / GIF PLACEHOLDER: Capture (1) the dark hero mosaic with a query and seed title typed in, and (2) the 13-card grid showing the "Understood as" tag chips and filter toggles.]`
+An example
+<img width="1181" height="1067" alt="image" src="https://github.com/user-attachments/assets/8bbf795d-db13-40a0-adb9-d4c8885bdc73" />
 
 ## How it works
 
