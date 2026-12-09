@@ -1180,32 +1180,41 @@ function useRefilter() {
   const [error, setError] = useState<ApiClientError | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
-  const run = useCallback(async (req: RefilterRequest): Promise<RecommendResponse | null> => {
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
+  const run = useCallback(
+    async (
+      req: RefilterRequest
+    ): Promise<{ data: RecommendResponse | null; expired: boolean }> => {
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
 
-    setLoading(true);
-    setError(null);
-    try {
-      const data = await apiRefilter(req, controller.signal);
-      if (!controller.signal.aborted) {
+      setLoading(true);
+      setError(null);
+      try {
+        const data = await apiRefilter(req, controller.signal);
+        if (!controller.signal.aborted) {
+          setLoading(false);
+        }
+        return { data, expired: false };
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return { data: null, expired: false };
+        }
+        const apiErr =
+          err instanceof ApiClientError
+            ? err
+            : new ApiClientError('Failed to update filters.', 0, 'UNKNOWN', 'server');
+        if (apiErr.code === 'INTENT_NOT_FOUND' || apiErr.status === 404) {
+          setLoading(false);
+          return { data: null, expired: true };
+        }
+        setError(apiErr);
         setLoading(false);
+        return { data: null, expired: false };
       }
-      return data;
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
-        return null;
-      }
-      const apiErr =
-        err instanceof ApiClientError
-          ? err
-          : new ApiClientError('Failed to update filters.', 0, 'UNKNOWN', 'server');
-      setError(apiErr);
-      setLoading(false);
-      return null;
-    }
-  }, []);
+    },
+    []
+  );
 
   const clearError = useCallback(() => setError(null), []);
 
@@ -4265,7 +4274,7 @@ export default function App() {
     [queryText, seedTitles, filters, recommendHook, refilterHook]
   );
 
-  // Execute POST /refilter (only when intent_id already exists; never re-sends text)
+  // Execute POST /refilter (auto-recovers via POST /recommend if container restarted)
   const applyFilterChange = useCallback(
     async (patch: Partial<Filters>) => {
       const nextFilters: Filters = { ...filters, ...patch };
@@ -4275,15 +4284,17 @@ export default function App() {
 
       setLastAction('refilter');
       recommendHook.clearError();
-      const data = await refilterHook.run({
+      const { data, expired } = await refilterHook.run({
         intent_id: response.intent_id,
         filters: nextFilters,
       });
       if (data) {
         setResponse(data);
+      } else if (expired && (queryText.trim() || seedTitles.length > 0)) {
+        await runRecommend(nextFilters);
       }
     },
-    [filters, response?.intent_id, refilterHook, recommendHook]
+    [filters, response?.intent_id, refilterHook, recommendHook, queryText, seedTitles.length, runRecommend]
   );
 
   // Handle 18+ toggle with localStorage age confirmation gate
@@ -4327,8 +4338,12 @@ export default function App() {
 
   const handleRetry = useCallback(() => {
     if (lastAction === 'refilter' && response?.intent_id) {
-      refilterHook.run({ intent_id: response.intent_id, filters }).then((data) => {
-        if (data) setResponse(data);
+      refilterHook.run({ intent_id: response.intent_id, filters }).then(({ data, expired }) => {
+        if (data) {
+          setResponse(data);
+        } else if (expired) {
+          runRecommend();
+        }
       });
     } else {
       runRecommend();
