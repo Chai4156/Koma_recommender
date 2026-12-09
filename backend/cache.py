@@ -8,6 +8,7 @@ import os
 import sqlite3
 import threading
 import time
+import uuid
 from collections import defaultdict, deque
 from datetime import datetime, timezone
 from pathlib import Path
@@ -80,8 +81,36 @@ class StateStore:
                     note TEXT,
                     created_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS comments (
+                    id TEXT PRIMARY KEY,
+                    author_name TEXT NOT NULL,
+                    flair TEXT NOT NULL,
+                    body TEXT NOT NULL,
+                    gif_url TEXT,
+                    reply_to_id TEXT,
+                    reply_to_author TEXT,
+                    reply_to_snippet TEXT,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_comments_created_at
+                ON comments(created_at DESC);
+                CREATE TABLE IF NOT EXISTS dev_updates (
+                    id TEXT PRIMARY KEY,
+                    tag TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    body TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_dev_updates_created_at
+                ON dev_updates(created_at DESC);
                 """
             )
+            existing_cols = {
+                r[1] for r in con.execute("PRAGMA table_info(comments)").fetchall()
+            }
+            for col in ("gif_url", "reply_to_id", "reply_to_author", "reply_to_snippet"):
+                if col not in existing_cols:
+                    con.execute(f"ALTER TABLE comments ADD COLUMN {col} TEXT")
             self._initialized_paths.add(path)
         return con
 
@@ -336,17 +365,366 @@ class StateStore:
             finally:
                 con.close()
 
+    def append_comment(
+        self,
+        author_name: str,
+        flair: str,
+        body: str,
+        gif_url: str | None = None,
+        reply_to_id: str | None = None,
+        reply_to_author: str | None = None,
+        reply_to_snippet: str | None = None,
+    ) -> dict[str, Any]:
+        comment_id = uuid.uuid4().hex[:16]
+        now = self._now_iso()
+        with self._lock:
+            con = self._connect()
+            try:
+                con.execute("BEGIN IMMEDIATE")
+                con.execute(
+                    """
+                    INSERT INTO comments(
+                        id, author_name, flair, body,
+                        gif_url, reply_to_id, reply_to_author, reply_to_snippet, created_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        comment_id,
+                        author_name,
+                        flair,
+                        body,
+                        gif_url,
+                        reply_to_id,
+                        reply_to_author,
+                        reply_to_snippet,
+                        now,
+                    ),
+                )
+                con.execute("COMMIT")
+            except Exception:
+                con.execute("ROLLBACK")
+                raise
+            finally:
+                con.close()
+        return {
+            "id": comment_id,
+            "author_name": author_name,
+            "flair": flair,
+            "body": body,
+            "gif_url": gif_url,
+            "reply_to_id": reply_to_id,
+            "reply_to_author": reply_to_author,
+            "reply_to_snippet": reply_to_snippet,
+            "created_at": now,
+        }
+
+    def list_comments(self, limit: int = 50) -> list[dict[str, Any]]:
+        safe_limit = max(1, min(int(limit), 100))
+        with self._lock:
+            con = self._connect()
+            try:
+                rows = con.execute(
+                    """
+                    SELECT id, author_name, flair, body,
+                           gif_url, reply_to_id, reply_to_author, reply_to_snippet, created_at
+                    FROM comments
+                    ORDER BY created_at DESC
+                    LIMIT ?
+                    """,
+                    (safe_limit,),
+                ).fetchall()
+                return [
+                    {
+                        "id": r[0],
+                        "author_name": r[1],
+                        "flair": r[2],
+                        "body": r[3],
+                        "gif_url": r[4],
+                        "reply_to_id": r[5],
+                        "reply_to_author": r[6],
+                        "reply_to_snippet": r[7],
+                        "created_at": r[8],
+                    }
+                    for r in rows
+                ]
+            finally:
+                con.close()
+
+    def append_update(self, tag: str, title: str, body: str) -> dict[str, Any]:
+        update_id = uuid.uuid4().hex[:16]
+        now = self._now_iso()
+        with self._lock:
+            con = self._connect()
+            try:
+                con.execute("BEGIN IMMEDIATE")
+                con.execute(
+                    """
+                    INSERT INTO dev_updates(id, tag, title, body, created_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (update_id, tag, title, body, now),
+                )
+                con.execute("COMMIT")
+            except Exception:
+                con.execute("ROLLBACK")
+                raise
+            finally:
+                con.close()
+        return {
+            "id": update_id,
+            "tag": tag,
+            "title": title,
+            "body": body,
+            "created_at": now,
+        }
+
+    def list_updates(self, limit: int = 30) -> list[dict[str, Any]]:
+        safe_limit = max(1, min(int(limit), 100))
+        with self._lock:
+            con = self._connect()
+            try:
+                rows = con.execute(
+                    """
+                    SELECT id, tag, title, body, created_at
+                    FROM dev_updates
+                    ORDER BY created_at DESC
+                    LIMIT ?
+                    """,
+                    (safe_limit,),
+                ).fetchall()
+                return [
+                    {
+                        "id": r[0],
+                        "tag": r[1],
+                        "title": r[2],
+                        "body": r[3],
+                        "created_at": r[4],
+                    }
+                    for r in rows
+                ]
+            finally:
+                con.close()
+
+    def delete_update(self, update_id: str) -> bool:
+        with self._lock:
+            con = self._connect()
+            try:
+                con.execute("BEGIN IMMEDIATE")
+                cur = con.execute("DELETE FROM dev_updates WHERE id = ?", (update_id,))
+                deleted = cur.rowcount > 0
+                con.execute("COMMIT")
+                return deleted
+            except Exception:
+                con.execute("ROLLBACK")
+                raise
+            finally:
+                con.close()
+
+
+class _FirestoreCachedStore:
+    """Shared Firestore client + short-TTL read cache helper."""
+
+    def __init__(self, cache_ttl_s: float = 30.0) -> None:
+        self._cache_ttl_s = cache_ttl_s
+        self._lock = threading.Lock()
+        self._fs_client: Any = None
+        self._cached_rows: list[dict[str, Any]] | None = None
+        self._cached_limit: int = 0
+        self._cache_expires_at: float = 0.0
+
+    @staticmethod
+    def _use_firestore() -> bool:
+        return os.environ.get("USE_FIRESTORE", "").strip().lower() in ("1", "true", "yes")
+
+    def _get_firestore(self) -> Any:
+        if self._fs_client is not None:
+            return self._fs_client
+        from google.cloud import firestore  # Lazy import so local dev/tests need no GCP SDK
+
+        project = os.environ.get("FIRESTORE_PROJECT") or None
+        database = os.environ.get("FIRESTORE_DATABASE") or "(default)"
+        self._fs_client = firestore.Client(project=project, database=database)
+        return self._fs_client
+
+    def reset_cache(self) -> None:
+        with self._lock:
+            self._cached_rows = None
+            self._cached_limit = 0
+            self._cache_expires_at = 0.0
+
+    def _stream_cached(
+        self,
+        collection_name: str,
+        limit: int,
+        normalize: Any,
+    ) -> list[dict[str, Any]]:
+        now = time.monotonic()
+        with self._lock:
+            if (
+                self._cached_rows is not None
+                and now < self._cache_expires_at
+                and self._cached_limit >= limit
+            ):
+                return [dict(item) for item in self._cached_rows[:limit]]
+
+        from google.cloud import firestore
+
+        client = self._get_firestore()
+        docs = (
+            client.collection(collection_name)
+            .order_by("created_at", direction=firestore.Query.DESCENDING)
+            .limit(limit)
+            .stream()
+        )
+        rows = [normalize(doc.id, doc.to_dict() or {}) for doc in docs]
+        with self._lock:
+            self._cached_rows = rows
+            self._cached_limit = limit
+            self._cache_expires_at = time.monotonic() + self._cache_ttl_s
+        return [dict(item) for item in rows]
+
+
+class CommentStore(_FirestoreCachedStore):
+    """Community comment store backed by Cloud Firestore in production or local SQLite."""
+
+    def __init__(self, fallback_store: StateStore, cache_ttl_s: float = 30.0) -> None:
+        super().__init__(cache_ttl_s=cache_ttl_s)
+        self._fallback = fallback_store
+
+    @staticmethod
+    def _collection_name() -> str:
+        return os.environ.get("FIRESTORE_COMMENTS_COLLECTION", "community_comments").strip() or "community_comments"
+
+    @staticmethod
+    def _normalize_doc(doc_id: str, data: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "id": str(data.get("id") or doc_id),
+            "author_name": str(data.get("author_name") or "Anonymous"),
+            "flair": str(data.get("flair") or "Reader"),
+            "body": str(data.get("body") or ""),
+            "gif_url": str(data["gif_url"]) if data.get("gif_url") else None,
+            "reply_to_id": str(data["reply_to_id"]) if data.get("reply_to_id") else None,
+            "reply_to_author": str(data["reply_to_author"]) if data.get("reply_to_author") else None,
+            "reply_to_snippet": str(data["reply_to_snippet"]) if data.get("reply_to_snippet") else None,
+            "created_at": str(data.get("created_at") or ""),
+        }
+
+    def list_comments(self, limit: int = 50) -> list[dict[str, Any]]:
+        safe_limit = max(1, min(int(limit), 100))
+        if not self._use_firestore():
+            return self._fallback.list_comments(limit=safe_limit)
+        return self._stream_cached(self._collection_name(), safe_limit, self._normalize_doc)
+
+    def create_comment(
+        self,
+        author_name: str,
+        flair: str,
+        body: str,
+        gif_url: str | None = None,
+        reply_to_id: str | None = None,
+        reply_to_author: str | None = None,
+        reply_to_snippet: str | None = None,
+    ) -> dict[str, Any]:
+        if not self._use_firestore():
+            return self._fallback.append_comment(
+                author_name=author_name,
+                flair=flair,
+                body=body,
+                gif_url=gif_url,
+                reply_to_id=reply_to_id,
+                reply_to_author=reply_to_author,
+                reply_to_snippet=reply_to_snippet,
+            )
+
+        comment_id = uuid.uuid4().hex[:16]
+        created_at = StateStore._now_iso()
+        record = {
+            "id": comment_id,
+            "author_name": author_name,
+            "flair": flair,
+            "body": body,
+            "gif_url": gif_url,
+            "reply_to_id": reply_to_id,
+            "reply_to_author": reply_to_author,
+            "reply_to_snippet": reply_to_snippet,
+            "created_at": created_at,
+        }
+        client = self._get_firestore()
+        client.collection(self._collection_name()).document(comment_id).set(record)
+        self.reset_cache()
+        return dict(record)
+
+
+class UpdateStore(_FirestoreCachedStore):
+    """Creator changelog/update messages backed by Firestore or local SQLite."""
+
+    def __init__(self, fallback_store: StateStore, cache_ttl_s: float = 60.0) -> None:
+        super().__init__(cache_ttl_s=cache_ttl_s)
+        self._fallback = fallback_store
+
+    @staticmethod
+    def _collection_name() -> str:
+        return os.environ.get("FIRESTORE_UPDATES_COLLECTION", "dev_updates").strip() or "dev_updates"
+
+    @staticmethod
+    def _normalize_doc(doc_id: str, data: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "id": str(data.get("id") or doc_id),
+            "tag": str(data.get("tag") or "Update"),
+            "title": str(data.get("title") or ""),
+            "body": str(data.get("body") or ""),
+            "created_at": str(data.get("created_at") or ""),
+        }
+
+    def list_updates(self, limit: int = 30) -> list[dict[str, Any]]:
+        safe_limit = max(1, min(int(limit), 100))
+        if not self._use_firestore():
+            return self._fallback.list_updates(limit=safe_limit)
+        return self._stream_cached(self._collection_name(), safe_limit, self._normalize_doc)
+
+    def create_update(self, tag: str, title: str, body: str) -> dict[str, Any]:
+        if not self._use_firestore():
+            return self._fallback.append_update(tag=tag, title=title, body=body)
+
+        update_id = uuid.uuid4().hex[:16]
+        created_at = StateStore._now_iso()
+        record = {
+            "id": update_id,
+            "tag": tag,
+            "title": title,
+            "body": body,
+            "created_at": created_at,
+        }
+        client = self._get_firestore()
+        client.collection(self._collection_name()).document(update_id).set(record)
+        self.reset_cache()
+        return dict(record)
+
+    def delete_update(self, update_id: str) -> bool:
+        if not self._use_firestore():
+            return self._fallback.delete_update(update_id)
+        client = self._get_firestore()
+        doc_ref = client.collection(self._collection_name()).document(update_id)
+        snap = doc_ref.get()
+        if not snap.exists:
+            return False
+        doc_ref.delete()
+        self.reset_cache()
+        return True
+
 
 class RateLimiter:
     """Thread-safe sliding-window per-IP rate limiter."""
 
-    def __init__(self, default_per_min: int = 20) -> None:
+    def __init__(self, default_per_min: int = 20, env_var: str = "RATE_LIMIT_PER_MIN") -> None:
         self._default_per_min = default_per_min
+        self._env_var = env_var
         self._lock = threading.Lock()
         self._hits: dict[str, deque[float]] = defaultdict(deque)
 
     def max_per_min(self) -> int:
-        raw = os.environ.get("RATE_LIMIT_PER_MIN")
+        raw = os.environ.get(self._env_var)
         if raw is not None:
             try:
                 return max(1, int(raw))
@@ -373,4 +751,8 @@ class RateLimiter:
 
 
 state_store = StateStore()
+comment_store = CommentStore(state_store)
+update_store = UpdateStore(state_store)
 rate_limiter = RateLimiter()
+comment_rate_limiter = RateLimiter(default_per_min=5, env_var="COMMENT_RATE_LIMIT_PER_MIN")
+admin_rate_limiter = RateLimiter(default_per_min=10, env_var="ADMIN_RATE_LIMIT_PER_MIN")

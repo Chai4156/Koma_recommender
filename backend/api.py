@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+import hmac
+import json
 import os
+import re
+import urllib.error
+import urllib.parse
+import urllib.request
 from typing import Any, Literal, Optional
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -14,12 +20,136 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 try:
     from . import router
-    from .cache import rate_limiter, state_store
+    from .cache import (
+        admin_rate_limiter,
+        comment_rate_limiter,
+        comment_store,
+        rate_limiter,
+        state_store,
+        update_store,
+    )
     from .db import catalog_db
 except ImportError:
     import router
-    from cache import rate_limiter, state_store
+    from cache import (
+        admin_rate_limiter,
+        comment_rate_limiter,
+        comment_store,
+        rate_limiter,
+        state_store,
+        update_store,
+    )
     from db import catalog_db
+
+ALLOWED_GIF_HOSTS = {
+    "media.tenor.com",
+    "c.tenor.com",
+    "media1.tenor.com",
+    "media.giphy.com",
+    "media0.giphy.com",
+    "media1.giphy.com",
+    "media2.giphy.com",
+    "media3.giphy.com",
+    "media4.giphy.com",
+    "i.giphy.com",
+}
+
+
+def _validate_gif_url(value: Optional[str]) -> Optional[str]:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if len(cleaned) > 300:
+        raise ValueError("GIF URL is too long")
+    parsed = urllib.parse.urlparse(cleaned)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme != "https" or parsed.username or parsed.password or parsed.port is not None:
+        raise ValueError("GIF URL must be a plain https:// Tenor or GIPHY media link")
+    if host not in ALLOWED_GIF_HOSTS:
+        raise ValueError("Only Tenor or GIPHY GIF media links are allowed")
+    if not parsed.path.lower().endswith((".gif", ".webp")):
+        raise ValueError("GIF link must point directly to a .gif or .webp file")
+    return cleaned
+
+
+def _search_gifs_provider(query: str, limit: int) -> dict[str, Any]:
+    """Query GIPHY or Tenor server-side using secret env keys without exposing keys to clients."""
+    q = query.strip()
+    giphy_key = os.environ.get("GIPHY_API_KEY", "").strip()
+    tenor_key = os.environ.get("TENOR_API_KEY", "").strip()
+    if not giphy_key and not tenor_key:
+        return {"enabled": False, "provider": None, "results": []}
+
+    if giphy_key:
+        params = urllib.parse.urlencode(
+            {"api_key": giphy_key, "q": q or "anime reaction", "limit": limit, "rating": "pg-13"}
+        )
+        endpoint = f"https://api.giphy.com/v1/gifs/search?{params}"
+        provider = "giphy"
+    else:
+        params = urllib.parse.urlencode(
+            {"key": tenor_key, "q": q or "anime reaction", "limit": limit, "contentfilter": "medium", "media_filter": "gif,tinygif"}
+        )
+        endpoint = f"https://tenor.googleapis.com/v2/search?{params}"
+        provider = "tenor"
+
+    req = urllib.request.Request(endpoint, headers={"Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=6.0) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+        raise APIError(
+            status_code=502,
+            code="GIF_PROVIDER_ERROR",
+            message="GIF search provider is temporarily unavailable.",
+        ) from exc
+
+    results: list[dict[str, str]] = []
+    if provider == "giphy":
+        for item in payload.get("data") or []:
+            images = item.get("images") or {}
+            full_url = (images.get("fixed_height") or images.get("original") or {}).get("url")
+            preview_url = (images.get("fixed_height_small") or images.get("fixed_height") or {}).get("url")
+            if not full_url:
+                continue
+            try:
+                safe_full = _validate_gif_url(full_url.split("?")[0])
+                safe_preview = _validate_gif_url((preview_url or full_url).split("?")[0])
+            except ValueError:
+                continue
+            if safe_full:
+                results.append(
+                    {
+                        "id": str(item.get("id") or len(results)),
+                        "url": safe_full,
+                        "preview_url": safe_preview or safe_full,
+                        "title": str(item.get("title") or "GIF")[:80],
+                    }
+                )
+    else:
+        for item in payload.get("results") or []:
+            formats = item.get("media_formats") or {}
+            full_url = (formats.get("gif") or {}).get("url")
+            preview_url = (formats.get("tinygif") or formats.get("gif") or {}).get("url")
+            if not full_url:
+                continue
+            try:
+                safe_full = _validate_gif_url(full_url.split("?")[0])
+                safe_preview = _validate_gif_url((preview_url or full_url).split("?")[0])
+            except ValueError:
+                continue
+            if safe_full:
+                results.append(
+                    {
+                        "id": str(item.get("id") or len(results)),
+                        "url": safe_full,
+                        "preview_url": safe_preview or safe_full,
+                        "title": str(item.get("content_description") or "GIF")[:80],
+                    }
+                )
+    return {"enabled": True, "provider": provider, "results": results}
 
 
 class APIError(Exception):
@@ -127,6 +257,113 @@ class FeedbackResponse(BaseModel):
     id: int
 
 
+class CommentCreateRequest(BaseModel):
+    author_name: str = Field(..., min_length=1, max_length=40)
+    flair: str = Field(..., min_length=1, max_length=40)
+    body: str = Field(default="", max_length=400)
+    gif_url: Optional[str] = Field(default=None, max_length=300)
+    reply_to_id: Optional[str] = Field(default=None, max_length=32)
+    reply_to_author: Optional[str] = Field(default=None, max_length=40)
+    reply_to_snippet: Optional[str] = Field(default=None, max_length=90)
+
+    @field_validator("author_name", "flair")
+    @classmethod
+    def clean_label(cls, v: str) -> str:
+        cleaned = re.sub(r"\s+", " ", v).strip()
+        if not cleaned:
+            raise ValueError("Value must not be empty")
+        return cleaned
+
+    @field_validator("body")
+    @classmethod
+    def clean_body(cls, v: str) -> str:
+        return re.sub(r"\n{3,}", "\n\n", (v or "").strip())
+
+    @field_validator("gif_url")
+    @classmethod
+    def check_gif_url(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_gif_url(v)
+
+    @field_validator("reply_to_id", "reply_to_author", "reply_to_snippet")
+    @classmethod
+    def clean_optional_reply(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        cleaned = re.sub(r"\s+", " ", v).strip()
+        return cleaned or None
+
+    @model_validator(mode="after")
+    def require_body_or_gif(self) -> "CommentCreateRequest":
+        if not self.gif_url and len(self.body) < 2:
+            raise ValueError("Comment must be at least 2 characters or include a GIF")
+        return self
+
+
+class CommentOut(BaseModel):
+    id: str
+    author_name: str
+    flair: str
+    body: str
+    gif_url: Optional[str] = None
+    reply_to_id: Optional[str] = None
+    reply_to_author: Optional[str] = None
+    reply_to_snippet: Optional[str] = None
+    created_at: str
+
+
+class CommentsListResponse(BaseModel):
+    comments: list[CommentOut]
+    total: int
+
+
+class UpdateCreateRequest(BaseModel):
+    tag: Literal["Added", "Improved", "Fixed", "Catalog", "Note"] = "Added"
+    title: str = Field(..., min_length=2, max_length=90)
+    body: str = Field(..., min_length=4, max_length=600)
+
+    @field_validator("title")
+    @classmethod
+    def clean_title(cls, v: str) -> str:
+        cleaned = re.sub(r"\s+", " ", v).strip()
+        if len(cleaned) < 2:
+            raise ValueError("Title must be at least 2 characters")
+        return cleaned
+
+    @field_validator("body")
+    @classmethod
+    def clean_update_body(cls, v: str) -> str:
+        cleaned = re.sub(r"\n{3,}", "\n\n", v.strip())
+        if len(cleaned) < 4:
+            raise ValueError("Body must be at least 4 characters")
+        return cleaned
+
+
+class UpdateOut(BaseModel):
+    id: str
+    tag: str
+    title: str
+    body: str
+    created_at: str
+
+
+class UpdatesListResponse(BaseModel):
+    updates: list[UpdateOut]
+    total: int
+
+
+class GifItemOut(BaseModel):
+    id: str
+    url: str
+    preview_url: str
+    title: str
+
+
+class GifSearchResponse(BaseModel):
+    enabled: bool
+    provider: Optional[str] = None
+    results: list[GifItemOut]
+
+
 class HealthResponse(BaseModel):
     ok: bool
     db_records: int
@@ -225,6 +462,38 @@ def create_app() -> FastAPI:
                 message="Per-IP request limit exceeded. Please try again later.",
             )
 
+    def enforce_comment_rate_limit(request: Request) -> None:
+        ip = _client_ip(request)
+        if not comment_rate_limiter.allow(ip):
+            raise APIError(
+                status_code=429,
+                code="RATE_LIMITED",
+                message="Too many comments posted too quickly. Please wait a minute and try again.",
+            )
+
+    def require_admin_key(request: Request) -> None:
+        ip = _client_ip(request)
+        if not admin_rate_limiter.allow(ip):
+            raise APIError(
+                status_code=429,
+                code="RATE_LIMITED",
+                message="Too many admin attempts. Please wait a minute.",
+            )
+        expected = os.environ.get("ADMIN_KEY", "").strip()
+        if not expected:
+            raise APIError(
+                status_code=503,
+                code="ADMIN_DISABLED",
+                message="Creator updates posting is not configured on this server.",
+            )
+        provided = request.headers.get("x-admin-key", "").strip()
+        if not provided or not hmac.compare_digest(provided, expected):
+            raise APIError(
+                status_code=403,
+                code="FORBIDDEN",
+                message="Invalid creator key.",
+            )
+
     @application.post(
         "/recommend",
         response_model=RecommendResponse,
@@ -277,6 +546,84 @@ def create_app() -> FastAPI:
             note=body.note,
         )
         return FeedbackResponse(ok=True, id=row_id)
+
+    @application.get(
+        "/comments",
+        response_model=CommentsListResponse,
+        dependencies=[Depends(enforce_rate_limit)],
+    )
+    def get_comments(limit: int = Query(default=50, ge=1, le=100)) -> CommentsListResponse:
+        rows = comment_store.list_comments(limit=limit)
+        items = [CommentOut(**row) for row in rows]
+        return CommentsListResponse(comments=items, total=len(items))
+
+    @application.post(
+        "/comments",
+        response_model=CommentOut,
+        status_code=201,
+        dependencies=[Depends(enforce_comment_rate_limit)],
+    )
+    def post_comment(body: CommentCreateRequest) -> CommentOut:
+        created = comment_store.create_comment(
+            author_name=body.author_name,
+            flair=body.flair,
+            body=body.body,
+            gif_url=body.gif_url,
+            reply_to_id=body.reply_to_id,
+            reply_to_author=body.reply_to_author,
+            reply_to_snippet=body.reply_to_snippet,
+        )
+        return CommentOut(**created)
+
+    @application.get(
+        "/updates",
+        response_model=UpdatesListResponse,
+        dependencies=[Depends(enforce_rate_limit)],
+    )
+    def get_updates(limit: int = Query(default=30, ge=1, le=100)) -> UpdatesListResponse:
+        rows = update_store.list_updates(limit=limit)
+        items = [UpdateOut(**row) for row in rows]
+        return UpdatesListResponse(updates=items, total=len(items))
+
+    @application.post(
+        "/updates",
+        response_model=UpdateOut,
+        status_code=201,
+        dependencies=[Depends(require_admin_key)],
+    )
+    def post_update(body: UpdateCreateRequest) -> UpdateOut:
+        created = update_store.create_update(
+            tag=body.tag,
+            title=body.title,
+            body=body.body,
+        )
+        return UpdateOut(**created)
+
+    @application.delete(
+        "/updates/{update_id}",
+        dependencies=[Depends(require_admin_key)],
+    )
+    def delete_update(update_id: str) -> dict[str, bool]:
+        ok = update_store.delete_update(update_id)
+        if not ok:
+            raise APIError(
+                status_code=404,
+                code="UPDATE_NOT_FOUND",
+                message="Update entry not found.",
+            )
+        return {"ok": True}
+
+    @application.get(
+        "/gifs/search",
+        response_model=GifSearchResponse,
+        dependencies=[Depends(enforce_rate_limit)],
+    )
+    def search_gifs(
+        q: str = Query(default="", max_length=60),
+        limit: int = Query(default=12, ge=1, le=20),
+    ) -> GifSearchResponse:
+        payload = _search_gifs_provider(q, limit)
+        return GifSearchResponse(**payload)
 
     @application.get("/health", response_model=HealthResponse)
     def get_health() -> JSONResponse:

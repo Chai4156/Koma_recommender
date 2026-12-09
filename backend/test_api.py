@@ -11,13 +11,27 @@ from fastapi.testclient import TestClient
 
 try:
     from . import api, build_db, router
-    from .cache import rate_limiter, state_store
+    from .cache import (
+        admin_rate_limiter,
+        comment_rate_limiter,
+        comment_store,
+        rate_limiter,
+        state_store,
+        update_store,
+    )
     from .db import catalog_db
 except ImportError:
     import api
     import build_db
     import router
-    from cache import rate_limiter, state_store
+    from cache import (
+        admin_rate_limiter,
+        comment_rate_limiter,
+        comment_store,
+        rate_limiter,
+        state_store,
+        update_store,
+    )
     from db import catalog_db
 
 
@@ -290,10 +304,17 @@ def test_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("CACHE_DB_PATH", str(state_path))
     monkeypatch.setenv("GEMINI_DAILY_CAP", "100")
     monkeypatch.setenv("RATE_LIMIT_PER_MIN", "100")
+    monkeypatch.setenv("COMMENT_RATE_LIMIT_PER_MIN", "100")
+    monkeypatch.setenv("ADMIN_RATE_LIMIT_PER_MIN", "100")
+    monkeypatch.setenv("USE_FIRESTORE", "false")
 
     catalog_db.set_db_path(str(db_path))
     state_store.set_db_path(str(state_path))
     rate_limiter.reset()
+    comment_rate_limiter.reset()
+    admin_rate_limiter.reset()
+    comment_store.reset_cache()
+    update_store.reset_cache()
 
     tax_data, slugs = router.load_taxonomy(str(tax_path))
     monkeypatch.setattr(router, "tax", tax_data)
@@ -899,3 +920,124 @@ def test_default_limit_is_13(test_env, monkeypatch: pytest.MonkeyPatch):
     r_ref = client.post("/refilter", json={"intent_id": r_rec.json()["intent_id"]})
     assert r_ref.status_code == 200
     assert len(r_ref.json()["results"]) == 13
+
+
+def test_community_comments_crud_and_rate_limit(test_env, monkeypatch: pytest.MonkeyPatch):
+    client: TestClient = test_env["client"]
+
+    r_empty = client.get("/comments")
+    assert r_empty.status_code == 200
+    assert r_empty.json() == {"comments": [], "total": 0}
+
+    r_bad = client.post(
+        "/comments",
+        json={"author_name": "   ", "flair": "Murim Cultivator", "body": "a"},
+    )
+    assert r_bad.status_code == 422
+
+    # Untrusted external image host is rejected
+    r_bad_gif = client.post(
+        "/comments",
+        json={
+            "author_name": "JadeScholar-42",
+            "flair": "Murim Cultivator",
+            "body": "",
+            "gif_url": "https://evil-tracker.example.com/pixel.gif",
+        },
+    )
+    assert r_bad_gif.status_code == 422
+
+    r_post = client.post(
+        "/comments",
+        json={
+            "author_name": "JadeScholar-42",
+            "flair": "Murim Cultivator",
+            "body": "  Found 3 great regression picks here!\n\n\nLove the filters.  ",
+        },
+    )
+    assert r_post.status_code == 201
+    created = r_post.json()
+    assert created["author_name"] == "JadeScholar-42"
+    assert created["flair"] == "Murim Cultivator"
+    assert created["body"] == "Found 3 great regression picks here!\n\nLove the filters."
+    assert created["id"]
+
+    # GIF-only reply to existing message works with allowlisted Tenor/GIPHY URL
+    r_gif_reply = client.post(
+        "/comments",
+        json={
+            "author_name": "VelvetDreamer-19",
+            "flair": "Romanticist",
+            "body": "",
+            "gif_url": "https://media.giphy.com/media/12345/giphy.gif",
+            "reply_to_id": created["id"],
+            "reply_to_author": "JadeScholar-42",
+            "reply_to_snippet": "Found 3 great regression picks here!",
+        },
+    )
+    assert r_gif_reply.status_code == 201
+    gif_item = r_gif_reply.json()
+    assert gif_item["gif_url"] == "https://media.giphy.com/media/12345/giphy.gif"
+    assert gif_item["reply_to_author"] == "JadeScholar-42"
+
+    r_list = client.get("/comments")
+    assert r_list.status_code == 200
+    payload = r_list.json()
+    assert payload["total"] == 2
+
+    monkeypatch.setenv("COMMENT_RATE_LIMIT_PER_MIN", "1")
+    comment_rate_limiter.reset()
+    assert client.post(
+        "/comments",
+        json={"author_name": "StarSeeker-09", "flair": "Romanticist", "body": "Nice picks!"},
+    ).status_code == 201
+    r_limited = client.post(
+        "/comments",
+        json={"author_name": "StarSeeker-09", "flair": "Romanticist", "body": "Second post"},
+    )
+    assert r_limited.status_code == 429
+    assert r_limited.json()["error"]["code"] == "RATE_LIMITED"
+
+
+def test_dev_updates_admin_auth_and_gif_search(test_env, monkeypatch: pytest.MonkeyPatch):
+    client: TestClient = test_env["client"]
+
+    # Disabled when ADMIN_KEY is unset
+    monkeypatch.delenv("ADMIN_KEY", raising=False)
+    r_disabled = client.post(
+        "/updates",
+        json={"tag": "Added", "title": "New feature", "body": "Shipped from feedback."},
+        headers={"X-Admin-Key": "anything"},
+    )
+    assert r_disabled.status_code == 503
+
+    monkeypatch.setenv("ADMIN_KEY", "super-secret-koma-key")
+    r_bad_key = client.post(
+        "/updates",
+        json={"tag": "Added", "title": "New feature", "body": "Shipped from feedback."},
+        headers={"X-Admin-Key": "wrong-key"},
+    )
+    assert r_bad_key.status_code == 403
+
+    r_ok = client.post(
+        "/updates",
+        json={"tag": "Improved", "title": "Better manhwa tags", "body": "Weighted murim tags higher."},
+        headers={"X-Admin-Key": "super-secret-koma-key"},
+    )
+    assert r_ok.status_code == 201
+    upd_id = r_ok.json()["id"]
+
+    r_get = client.get("/updates")
+    assert r_get.status_code == 200
+    assert r_get.json()["total"] == 1
+    assert r_get.json()["updates"][0]["title"] == "Better manhwa tags"
+
+    r_del = client.delete(f"/updates/{upd_id}", headers={"X-Admin-Key": "super-secret-koma-key"})
+    assert r_del.status_code == 200
+    assert client.get("/updates").json()["total"] == 0
+
+    monkeypatch.delenv("GIPHY_API_KEY", raising=False)
+    monkeypatch.delenv("TENOR_API_KEY", raising=False)
+    r_gif_off = client.get("/gifs/search?q=pikachu")
+    assert r_gif_off.status_code == 200
+    assert r_gif_off.json() == {"enabled": False, "provider": None, "results": []}
