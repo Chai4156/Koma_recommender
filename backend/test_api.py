@@ -1041,3 +1041,30 @@ def test_dev_updates_admin_auth_and_gif_search(test_env, monkeypatch: pytest.Mon
     r_gif_off = client.get("/gifs/search?q=pikachu")
     assert r_gif_off.status_code == 200
     assert r_gif_off.json() == {"enabled": False, "provider": None, "results": []}
+
+
+def test_negated_power_scaling_intent_and_exclusion_query(test_env):
+    li = router.lexical_intent(
+        "no weak leads in the story and no overpowered characters with valid power scaling"
+    )
+    assert "overpowered_protagonist" in li["negative_tags"]
+    assert "weak_male_lead" in li["negative_tags"]
+    assert "hard_working_protagonist" in li["boost"]
+    assert "weak" not in li["keywords"]
+    assert "overpowered" not in li["keywords"]
+    assert "scaling" not in li["keywords"]
+
+    caps = catalog_db.get_caps()
+    q_neg_only = router.build_query(
+        {
+            "must": [],
+            "boost": [],
+            "keywords": [],
+            "negative_tags": ["overpowered_protagonist"],
+        },
+        loosen=1,
+        caps=caps,
+    )
+    assert q_neg_only is not None
+    assert 'flags:"rating_safe"' in q_neg_only
+    assert 'NOT tags:"overpowered_protagonist"' in q_neg_only

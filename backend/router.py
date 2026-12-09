@@ -128,11 +128,12 @@ Rules:
 - Character role vs relationship: if the request says what kind of person the lead IS (a bully, a scammer, a villain) and how they change or what they do, choose tags that describe that character and their arc (for example bullying plus a growth or redemption tag). Choose tags about a romantic dynamic (for example a character who bullies the one they love) ONLY when the request says the character targets someone they like or love.
 - Tone and mood words (gritty, dark, bleak, grim, wholesome, lighthearted): map them to the closest tone or atmosphere tag in the allowed list and put it in boost_tags. Art style cannot be searched; do not put art words in keywords.
 - Gender: when the request specifies the gender of a character (male lead, female lead, FL, ML, boy, girl), use only the tag variant for that gender. Never use the opposite-gender variant as a substitute. If no tag exists for the requested type of character, do not pick a different one: use the closest broader tag that is in the allowed list and put the distinctive word from the request in keywords.
-- keywords: 0-3 rare, concrete nouns that would appear in a matching synopsis (for example "dungeon", "tavern", "chef"). A keyword may be a short phrase of up to 3 words when it is a named concept in the request (for example a title of rank or a faction name). Add a keyword ONLY if the request itself implies it. Never use common words like life, love, heart, bond, world, story. If no such word fits, return an empty list.
+- keywords: 0-3 rare, concrete nouns that would appear in a matching synopsis (for example "dungeon", "tavern", "chef"). A keyword may be a short phrase of up to 3 words when it is a named concept in the request (for example a title of rank or a faction name). Add a keyword ONLY if the request itself implies it. Never use common or meta-review words like life, love, heart, bond, world, story, lead, leads, character, characters, title, titles, valid, scaling, pacing, plot, writing, weak, overpowered. If no concrete synopsis word fits, return an empty list.
 - format: set "oneshot", "short_series" or "series" ONLY if the reader explicitly asks for that length. Otherwise "none".
 - readable_only: true only if the reader asks for something they can read officially in English.
 - mature_intent: true only if the reader explicitly asks for smut, explicit, sexual or 18+ content. Otherwise false.
-- negative_tags: 0-3 tags from the allowed list to strictly avoid if the reader asks to exclude certain tropes or genres (for example "no harem", "no BL", "without romance"). Never put negative constraints in must_have_tags or boost_tags.
+- negative_tags: 0-5 tags from the allowed list to strictly avoid if the reader asks to exclude certain tropes, character archetypes, or genres (for example "no harem", "no BL", "without romance", "no overpowered", "no weak leads"). Never put negative constraints in must_have_tags or boost_tags.
+- Power progression & capability requests: if a reader asks for "valid power scaling", "earned strength", "balanced progression", or "no weak leads" without "overpowered" characters, map the positive goal to capability/progression tags in the allowed list (such as hard_working_protagonist, smart_protagonist, strong_protagonist, determined_protagonist, weak_to_strong) and put excluded power extremes (overpowered_protagonist, overpowered_male_lead, protagonist_strong_from_the_start, weak_male_lead) in negative_tags.
 - already_read_titles: list of series titles mentioned in the request that the reader explicitly asked to exclude or already finished without wanting recommendations based on them. Copy ONLY titles the user typed.
 - Community terms: "regression", "regressor" or "returner" means the hero goes back in time with their memories. Use time_rewind as the must-have tag, and put any allowed tag with "regress" in its name (regressor_protagonist, regressed_male_lead, regressed_female_lead) in boost_tags. NEVER use age_regression for this: it means a character becoming younger in body, which is a different trope.
 - "Isekai" means transported to another world. "MC" means main character. "Dungeon", "hunter" and "system" are usually game-style power stories.
@@ -429,23 +430,83 @@ def parse_intent(raw_text: str | None, user_text: str = "") -> dict[str, Any] | 
         "format": fmt,
         "readable_only": bool(data.get("readable_only", False)),
         "mature_intent": bool(data.get("mature_intent", False)),
-        "negative_tags": neg[:3],
+        "negative_tags": neg[:5],
         "already_read_titles": already_read,
     }
 
 
+META_FALLBACK_STOPWORDS = STOPWORDS | {
+    "lead",
+    "leads",
+    "character",
+    "characters",
+    "title",
+    "titles",
+    "recommend",
+    "valid",
+    "scaling",
+    "power",
+    "good",
+    "best",
+    "plot",
+    "writing",
+    "pacing",
+    "weak",
+    "overpowered",
+}
+
+
 def lexical_intent(user_text: str) -> dict[str, Any]:
     """No-LLM fallback: stopword-filtered words plus deterministic constraint extraction."""
-    words = [w for w in re.findall(r"[a-z]{4,}", (user_text or "").lower()) if w not in STOPWORDS]
+    raw_text = user_text or ""
     neg: list[str] = []
-    if re.search(r"\bno\s+bl\b|\bwithout\s+bl\b|\bnot?\s+bl\b", user_text or "", re.I):
-        for t in ("boys_love", "boys_love_subtext"):
-            if t in SLUGS:
+    boost: list[str] = []
+
+    def add_neg(*slugs: str) -> None:
+        for t in slugs:
+            if t in SLUGS and t not in neg:
                 neg.append(t)
-    if re.search(r"\bno\s+harem\b|\bnon[- ]harem\b|\bwithout\s+harem\b", user_text or "", re.I):
-        for t in ("harem", "female_harem", "male_harem", "reverse_harem"):
-            if t in SLUGS:
-                neg.append(t)
+
+    def add_boost(*slugs: str) -> None:
+        for t in slugs:
+            if t in SLUGS and t not in boost:
+                boost.append(t)
+
+    if re.search(r"\bno\s+bl\b|\bwithout\s+bl\b|\bnot?\s+bl\b", raw_text, re.I):
+        add_neg("boys_love", "boys_love_subtext")
+    if re.search(r"\bno\s+harem\b|\bnon[- ]harem\b|\bwithout\s+harem\b", raw_text, re.I):
+        add_neg("harem", "female_harem", "male_harem", "reverse_harem")
+    if re.search(
+        r"\b(?:no|without|not|avoid)\s+(?:an?\s+)?(?:overpowered|op)\b",
+        raw_text,
+        re.I,
+    ):
+        add_neg(
+            "overpowered_protagonist",
+            "overpowered_male_lead",
+            "protagonist_strong_from_the_start",
+        )
+    if re.search(
+        r"\b(?:no|without|not|avoid)\s+(?:any\s+)?weak\b",
+        raw_text,
+        re.I,
+    ):
+        add_neg("weak_male_lead", "shy_protagonist")
+        add_boost("strong_protagonist", "hard_working_protagonist")
+    if re.search(r"\bpower\s*scaling\b|\bearned\s+(?:power|strength)\b", raw_text, re.I):
+        add_boost("hard_working_protagonist", "strong_protagonist", "smart_protagonist")
+
+    # Strip negated phrases ("no X", "without X", "not X") before extracting synopsis keywords
+    cleaned_for_kw = re.sub(
+        r"\b(?:no|without|not|avoid)\s+[a-z0-9_-]+(?:\s+[a-z0-9_-]+)?",
+        " ",
+        raw_text.lower(),
+    )
+    words = [
+        w
+        for w in re.findall(r"[a-z]{4,}", cleaned_for_kw)
+        if w not in META_FALLBACK_STOPWORDS
+    ]
 
     # Deduplicate words preserving order
     kws: list[str] = []
@@ -457,13 +518,13 @@ def lexical_intent(user_text: str) -> dict[str, Any]:
 
     return {
         "must": [],
-        "boost": [],
+        "boost": boost[:5],
         "keywords": kws,
         "similar_to": [],
         "format": None,
         "readable_only": False,
         "mature_intent": False,
-        "negative_tags": neg[:3],
+        "negative_tags": neg[:5],
         "already_read_titles": [],
     }
 
@@ -543,40 +604,52 @@ def build_query(
     ors = [f'tags:"{t}"' for t in boost] + [f'synopsis:"{k}"' for k in kws]
     musts = [f'tags:"{t}"' for t in must]
 
+    neg_tags = list(it.get("negative_tags", []))
+    has_positive_flags = caps is None or caps.has_rating_flags
+
     if musts and ors:
-        q = " AND ".join(musts) + " AND (" + " OR ".join(ors) + ")"
+        q = "(" + " AND ".join(musts) + " AND (" + " OR ".join(ors) + "))"
     elif musts:
-        q = " AND ".join(musts)
+        q = "(" + " AND ".join(musts) + ")"
     elif ors:
-        q = " OR ".join(ors)
+        q = "(" + " OR ".join(ors) + ")"
+    elif neg_tags and has_positive_flags:
+        # Allow exclusion-only queries by anchoring FTS5 with the required rating flags
+        q = ""
     else:
         return None
 
-    q = f"({q})"
-
     f = filters or {}
     allowed_ratings = CatalogDB.allowed_ratings(f)
+    flag_parts: list[str] = []
 
     if caps is None or caps.has_rating_flags:
         if len(allowed_ratings) == 1:
-            q += f' AND flags:"rating_{allowed_ratings[0]}"'
+            flag_parts.append(f'flags:"rating_{allowed_ratings[0]}"')
         else:
             rating_ors = " OR ".join(f'flags:"rating_{r}"' for r in allowed_ratings)
-            q += f" AND ({rating_ors})"
+            flag_parts.append(f"({rating_ors})")
 
     ftype = f.get("type", "all")
     if ftype and ftype != "all" and (caps is None or caps.has_type_flags):
-        q += f' AND flags:"type_{ftype}"'
+        flag_parts.append(f'flags:"type_{ftype}"')
 
     ffmt = f.get("format", "any")
     eff_fmt = ffmt if (ffmt and ffmt != "any") else it.get("format")
     if eff_fmt and eff_fmt != "none":
-        q += f' AND flags:"fmt_{eff_fmt}"'
+        flag_parts.append(f'flags:"fmt_{eff_fmt}"')
 
     if f.get("readable_only") or it.get("readable_only"):
-        q += ' AND flags:"read_yes"'
+        flag_parts.append('flags:"read_yes"')
 
-    for nt in it.get("negative_tags", []):
+    if q:
+        q = " AND ".join([q, *flag_parts])
+    elif flag_parts:
+        q = " AND ".join(flag_parts)
+    else:
+        return None
+
+    for nt in neg_tags:
         q += f' NOT tags:"{nt}"'
 
     return q
