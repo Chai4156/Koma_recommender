@@ -1068,3 +1068,66 @@ def test_negated_power_scaling_intent_and_exclusion_query(test_env):
     assert q_neg_only is not None
     assert 'flags:"rating_safe"' in q_neg_only
     assert 'NOT tags:"overpowered_protagonist"' in q_neg_only
+
+
+def test_build_database_from_raw_mangabaka_record(tmp_path: Path):
+    raw_file = tmp_path / "series.json"
+    raw_file.write_text(
+        json.dumps(
+            [
+                {
+                    "id": 1,
+                    "type": "manhwa",
+                    "year": 2013,
+                    "state": "active",
+                    "title": "DICE",
+                    "rating": 70.4,
+                    "status": "completed",
+                    "content_rating": "safe",
+                    "total_chapters": "388",
+                    "is_licensed": True,
+                    "merged_with": None,
+                    "description": "Dongtae gets a magical die.",
+                    "cover": {"raw": {"url": "https://images.mangabaka.dev/test.jpg"}},
+                    "popularity": {"global": {"current": 840}},
+                    "publishers": [{"name": "WEBTOON", "type": "English", "language": "en"}],
+                    "links_v2": [{"type": "webplatform", "language": "en"}],
+                    "titles": [{"title": "DICE", "language": "en"}],
+                    "secondary_titles": {"unknown": [{"title": "Dice: Cube"}]},
+                    "tags_v2": [
+                        {
+                            "name": "Weak to Strong",
+                            "weight": "defining",
+                            "level": 3,
+                            "name_path": "Narrative Tropes > Weak to Strong",
+                        },
+                        {
+                            "name": "Manhwa",
+                            "weight": "unweighted",
+                            "level": 3,
+                            "name_path": "Work Info > Publication Origin > Manhwa",
+                        },
+                    ],
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    db_out = tmp_path / "raw_catalog.sqlite"
+    tax_out = tmp_path / "raw_tax.json"
+    summary = build_db.build_database(
+        raw_json_path=str(raw_file),
+        db_path=str(db_out),
+        taxonomy_out=str(tax_out),
+        min_tag_records=1,
+        verbose=False,
+        raw_only=True,
+    )
+    assert summary["records"] == 1
+    assert summary["taxonomy_tags"] == 1
+    con = sqlite3.connect(str(db_out))
+    row = con.execute(
+        "SELECT cover, pop_global, format, readability, total_chapters FROM manga_metadata WHERE id=1"
+    ).fetchone()
+    con.close()
+    assert row == ("https://images.mangabaka.dev/test.jpg", 840, "series", "official_english", 388.0)
