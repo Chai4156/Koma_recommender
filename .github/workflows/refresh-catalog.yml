@@ -1,0 +1,165 @@
+name: Refresh MangaBaka Catalog
+
+on:
+  workflow_dispatch:
+    inputs:
+      dump_url:
+        description: "Optional override URL for MangaBaka v1 dump"
+        required: false
+        default: ""
+  schedule:
+    # Runs Mondays at 03:00 UTC; gate below executes every 3 weeks (21 days)
+    - cron: "0 3 * * 1"
+
+jobs:
+  check-schedule:
+    runs-on: ubuntu-latest
+    outputs:
+      should_run: ${{ steps.gate.outputs.should_run }}
+    steps:
+      - id: gate
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          WEEK_NUM=$(( $(date -u +%s) / 604800 ))
+          if [ $(( WEEK_NUM % 3 )) -eq 0 ]; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  rebuild-and-deploy:
+    needs: check-schedule
+    if: needs.check-schedule.outputs.should_run == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install builder dependencies
+        run: pip install --no-cache-dir ijson
+
+      - name: Download MangaBaka v1 dump
+        env:
+          INPUT_URL: ${{ github.event.inputs.dump_url }}
+          CONFIG_URL: ${{ vars.MANGABAKA_DUMP_URL }}
+        run: |
+          set -euo pipefail
+          URL="${INPUT_URL:-$CONFIG_URL}"
+
+          if [ -z "$URL" ]; then
+            echo "MANGABAKA_DUMP_URL not set; inspecting https://mangabaka.org/developers/dumps ..."
+            HTML=$(curl -fsSL "https://mangabaka.org/developers/dumps")
+            URL=$(python3 -c '
+          import re, sys
+          html = sys.stdin.read()
+          matches = re.findall(r"https?://[^\s\"'\''<>]+?(?:series|dump|v1)[^\s\"'\''<>]*\.(?:tar\.zst|tar\.gz|tgz|tar\.xz|zip|jsonl\.zst|json\.zst|jsonl\.gz|json\.gz|jsonl|json)", html, re.I)
+          if not matches:
+              matches = re.findall(r"href=[\"'\'']([^\"'\'']+\.(?:tar\.zst|tar\.gz|tgz|tar\.xz|zip|jsonl\.gz|json\.gz|jsonl|json))[\"'\'']", html, re.I)
+          if matches:
+              u = matches[0]
+              if u.startswith("/"):
+                  u = "https://mangabaka.org" + u
+              print(u)
+          ' <<< "$HTML")
+          fi
+
+          if [ -z "$URL" ]; then
+            echo "::error::Could not auto-detect MangaBaka dump URL. Set repository variable MANGABAKA_DUMP_URL to the direct v1 dump link from https://mangabaka.org/developers/dumps."
+            exit 1
+          fi
+
+          echo "Downloading dump from: $URL"
+          mkdir -p /tmp/mb_dump
+          FILENAME=$(basename "${URL%%\?*}")
+          [ -n "$FILENAME" ] || FILENAME="series.json"
+          OUT="/tmp/mb_dump/$FILENAME"
+          curl -fL --retry 3 --retry-delay 5 -o "$OUT" "$URL"
+
+          # Handle .zst / .tar.zst archives cleanly
+          case "$OUT" in
+            *.tar.zst)
+              sudo apt-get update -qq && sudo apt-get install -y -qq zstd
+              zstd -d "$OUT" -o /tmp/mb_dump/dump.tar
+              RAW_FILE=/tmp/mb_dump/dump.tar
+              ;;
+            *.zst)
+              sudo apt-get update -qq && sudo apt-get install -y -qq zstd
+              zstd -d "$OUT" -o /tmp/mb_dump/series.json
+              RAW_FILE=/tmp/mb_dump/series.json
+              ;;
+            *)
+              RAW_FILE="$OUT"
+              ;;
+          esac
+
+          echo "RAW_FILE=$RAW_FILE" >> "$GITHUB_ENV"
+
+      - name: Rebuild catalog_v1.sqlite and taxonomy_v1.json
+        run: |
+          python3 backend/build_db.py \
+            --raw "$RAW_FILE" \
+            --db backend/catalog_v1.sqlite \
+            --taxonomy backend/taxonomy_v1.json
+
+          python3 -c "
+          import sqlite3
+          con = sqlite3.connect('backend/catalog_v1.sqlite')
+          n = con.execute('SELECT COUNT(*) FROM manga_metadata').fetchone()[0]
+          print('Verified built records:', n)
+          assert n > 10000, f'Unexpectedly low record count: {n}'
+          "
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      - name: Set up gcloud
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Deploy updated catalog to Cloud Run
+        env:
+          REGION: ${{ vars.CLOUD_RUN_REGION || 'europe-west1' }}
+          SERVICE: ${{ vars.CLOUD_RUN_SERVICE || 'koma-api' }}
+        run: |
+          gcloud run deploy "$SERVICE" \
+            --source ./backend \
+            --region "$REGION" \
+            --allow-unauthenticated \
+            --memory 2Gi \
+            --cpu 1 \
+            --min-instances 0 \
+            --max-instances 2 \
+            --timeout 60 \
+            --update-env-vars "USE_FIRESTORE=true"
+
+      - name: Prune older Artifact Registry images (keep latest 2)
+        if: always()
+        env:
+          REGION: ${{ vars.CLOUD_RUN_REGION || 'europe-west1' }}
+          SERVICE: ${{ vars.CLOUD_RUN_SERVICE || 'koma-api' }}
+        run: |
+          IMAGE_PATH="${REGION}-docker.pkg.dev/${{ secrets.GCP_PROJECT_ID || vars.GCP_PROJECT_ID }}/cloud-run-source-deploy/${SERVICE}"
+          DIGESTS=$(gcloud artifacts docker images list "$IMAGE_PATH" \
+            --sort-by="~UPDATE_TIME" \
+            --format="value(DIGEST)" 2>/dev/null || true)
+          COUNT=0
+          for d in $DIGESTS; do
+            COUNT=$((COUNT + 1))
+            if [ "$COUNT" -gt 2 ]; then
+              gcloud artifacts docker images delete "${IMAGE_PATH}@${d}" --quiet --delete-tags || true
+            fi
+          done
