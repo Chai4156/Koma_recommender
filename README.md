@@ -11,7 +11,7 @@ A manga, manhwa, and manhua recommender that turns a plain English craving into 
 <img width="1131" height="876" alt="image" src="https://github.com/user-attachments/assets/9d4dbef7-2f51-4453-96bb-658d9c73eaf8" />
 
 
-Demo: [komarec link](https://komarec.netlify.app)
+live link: [komarec link](https://komarec.netlify.app)
 
 ## The problem
 
