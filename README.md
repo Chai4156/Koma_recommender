@@ -133,5 +133,5 @@ Tests: `.venv/bin/python -m pytest backend/test_api.py -v` and `cd frontend && n
 ---
 
 <div align="center">
-  <sub>Built by Chai · More time to read, less to search.</sub>
+  <sub>Designed by Chai · More time to read, less to search.</sub>
 </div>
