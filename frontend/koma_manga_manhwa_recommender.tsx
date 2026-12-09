@@ -83,6 +83,74 @@ export interface FeedbackRequest {
   note?: string;
 }
 
+export interface CommunityComment {
+  id: string;
+  author_name: string;
+  flair: string;
+  body: string;
+  gif_url?: string | null;
+  reply_to_id?: string | null;
+  reply_to_author?: string | null;
+  reply_to_snippet?: string | null;
+  created_at: string;
+}
+
+export interface CreateCommentRequest {
+  author_name: string;
+  flair: string;
+  body: string;
+  gif_url?: string | null;
+  reply_to_id?: string | null;
+  reply_to_author?: string | null;
+  reply_to_snippet?: string | null;
+}
+
+export interface CommentsListResponse {
+  comments: CommunityComment[];
+  total: number;
+}
+
+export interface CommunityPersona {
+  author_name: string;
+  flair: string;
+}
+
+export type UpdateTag = 'Added' | 'Improved' | 'Fixed' | 'Catalog' | 'Note';
+
+export interface DevUpdate {
+  id: string;
+  tag: UpdateTag | string;
+  title: string;
+  body: string;
+  created_at: string;
+}
+
+export interface CreateUpdateRequest {
+  tag: UpdateTag;
+  title: string;
+  body: string;
+}
+
+export interface UpdatesListResponse {
+  updates: DevUpdate[];
+  total: number;
+}
+
+export interface GifItem {
+  id: string;
+  url: string;
+  preview_url: string;
+  title: string;
+}
+
+export interface GifSearchResponse {
+  enabled: boolean;
+  provider: string | null;
+  results: GifItem[];
+}
+
+export type LoungeTab = 'general' | 'updates';
+
 export interface ApiErrorPayload {
   error: {
     code: string;
@@ -144,7 +212,191 @@ const HERO_POSTER_WALL: string[] = [
   '/posters/10_crown_princess_scandal.jpg',
 ];
 
-type AppPage = 'home' | 'faqs';
+type AppPage = 'home' | 'community' | 'faqs';
+
+const COMMUNITY_PERSONA_KEY = 'koma_community_persona_v1';
+
+interface FlairMeta {
+  label: string;
+  badgeClass: string;
+}
+
+const COMMUNITY_FLAIRS: FlairMeta[] = [
+  {
+    label: 'Murim Cultivator',
+    badgeClass:
+      'border-amber-500/35 bg-amber-500/15 text-amber-800 dark:text-amber-300',
+  },
+  {
+    label: 'Romanticist',
+    badgeClass:
+      'border-rose-500/35 bg-rose-500/15 text-rose-800 dark:text-rose-300',
+  },
+  {
+    label: 'Tower Climber',
+    badgeClass:
+      'border-indigo-500/35 bg-indigo-500/15 text-indigo-800 dark:text-indigo-300',
+  },
+  {
+    label: 'Regressor',
+    badgeClass:
+      'border-cyan-500/35 bg-cyan-500/15 text-cyan-800 dark:text-cyan-300',
+  },
+  {
+    label: 'Villainess Tactician',
+    badgeClass:
+      'border-fuchsia-500/35 bg-fuchsia-500/15 text-fuchsia-800 dark:text-fuchsia-300',
+  },
+  {
+    label: 'Seinen Wanderer',
+    badgeClass:
+      'border-slate-500/35 bg-slate-500/15 text-slate-800 dark:text-slate-300',
+  },
+  {
+    label: 'Isekai Merchant',
+    badgeClass:
+      'border-emerald-500/35 bg-emerald-500/15 text-emerald-800 dark:text-emerald-300',
+  },
+  {
+    label: 'Dungeon Cartographer',
+    badgeClass:
+      'border-violet-500/35 bg-violet-500/15 text-violet-800 dark:text-violet-300',
+  },
+  {
+    label: 'Shoujo Archivist',
+    badgeClass:
+      'border-pink-500/35 bg-pink-500/15 text-pink-800 dark:text-pink-300',
+  },
+  {
+    label: 'Slice-of-Life Baker',
+    badgeClass:
+      'border-orange-500/35 bg-orange-500/15 text-orange-800 dark:text-orange-300',
+  },
+  {
+    label: 'Constellation Sponsor',
+    badgeClass:
+      'border-sky-500/35 bg-sky-500/15 text-sky-800 dark:text-sky-300',
+  },
+  {
+    label: 'Mystery Sleuth',
+    badgeClass:
+      'border-teal-500/35 bg-teal-500/15 text-teal-800 dark:text-teal-300',
+  },
+];
+
+const PERSONA_ADJECTIVES = [
+  'Silent',
+  'Jade',
+  'Crimson',
+  'Moonlit',
+  'Wandering',
+  'Starlit',
+  'Iron',
+  'Velvet',
+  'Lantern',
+  'Silver',
+  'Astral',
+  'Paper',
+  'Twilight',
+  'Emerald',
+];
+
+const PERSONA_NOUNS = [
+  'Reader',
+  'Scribe',
+  'Scholar',
+  'Disciple',
+  'Collector',
+  'Archivist',
+  'Seeker',
+  'Duelist',
+  'Dreamer',
+  'Voyager',
+  'Chronicler',
+  'Wanderer',
+];
+
+function getFlairBadgeClass(flair: string): string {
+  const match = COMMUNITY_FLAIRS.find(
+    (item) => item.label.toLowerCase() === flair.trim().toLowerCase()
+  );
+  return (
+    match?.badgeClass ??
+    'border-[var(--border-strong)] bg-[var(--bg-subtle)] text-[var(--ink-muted)]'
+  );
+}
+
+function generateRandomPersona(excludeFlair?: string): CommunityPersona {
+  const adj = PERSONA_ADJECTIVES[Math.floor(Math.random() * PERSONA_ADJECTIVES.length)];
+  const noun = PERSONA_NOUNS[Math.floor(Math.random() * PERSONA_NOUNS.length)];
+  const num = String(Math.floor(10 + Math.random() * 90));
+  const pool =
+    excludeFlair && COMMUNITY_FLAIRS.length > 1
+      ? COMMUNITY_FLAIRS.filter((f) => f.label !== excludeFlair)
+      : COMMUNITY_FLAIRS;
+  const chosenFlair = pool[Math.floor(Math.random() * pool.length)];
+  return {
+    author_name: `${adj}${noun}-${num}`,
+    flair: chosenFlair.label,
+  };
+}
+
+function saveCommunityPersona(persona: CommunityPersona): void {
+  try {
+    window.localStorage.setItem(COMMUNITY_PERSONA_KEY, JSON.stringify(persona));
+  } catch {
+    // Ignore storage quota / private mode errors
+  }
+}
+
+function loadOrCreateCommunityPersona(): CommunityPersona {
+  try {
+    const raw = window.localStorage.getItem(COMMUNITY_PERSONA_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<CommunityPersona>;
+      if (parsed?.author_name && parsed?.flair) {
+        return { author_name: parsed.author_name, flair: parsed.flair };
+      }
+    }
+  } catch {
+    // Ignore parse/storage errors
+  }
+  const fresh = generateRandomPersona();
+  saveCommunityPersona(fresh);
+  return fresh;
+}
+
+const SEEN_UPDATE_KEY = 'koma_seen_update_id_v1';
+
+const MOCK_COMMUNITY_COMMENTS: CommunityComment[] = [
+  {
+    id: 'mock-c-2',
+    author_name: 'VelvetDreamer-19',
+    flair: 'Romanticist',
+    body: 'Love that I can toggle Official English Only without re-running the AI search. Super fast when browsing shoujo.',
+    reply_to_id: 'mock-c-1',
+    reply_to_author: 'JadeScholar-42',
+    reply_to_snippet: 'Searching "betrayed orthodox disciple seeks revenge"…',
+    created_at: new Date(Date.now() - 1000 * 60 * 32).toISOString(),
+  },
+  {
+    id: 'mock-c-1',
+    author_name: 'JadeScholar-42',
+    flair: 'Murim Cultivator',
+    body: 'Searching "betrayed orthodox disciple seeks revenge" with the Manhwa filter gave me 3 bangers I had never heard of.',
+    created_at: new Date(Date.now() - 1000 * 60 * 95).toISOString(),
+  },
+];
+
+const MOCK_DEV_UPDATES: DevUpdate[] = [
+  {
+    id: 'mock-u-1',
+    tag: 'Added',
+    title: 'Community chat, GIFs & creator changelog',
+    body: 'Added the top-right chat & updates panel so everyone can chat with random reader flairs, reply to each other, drop Tenor/GIPHY GIFs, and see updates I ship from your feedback.',
+    created_at: new Date(Date.now() - 1000 * 60 * 60 * 6).toISOString(),
+  },
+];
 type FaqCategoryId = 'all' | 'search' | 'filters' | 'safety' | 'reading';
 
 interface FaqItem {
@@ -601,19 +853,10 @@ async function parseErrorResponse(res: Response): Promise<ApiClientError> {
   return new ApiClientError(message, res.status, code, 'server');
 }
 
-async function postJson<TReq, TRes>(
-  path: string,
-  payload: TReq,
-  signal?: AbortSignal
-): Promise<TRes> {
+async function requestJson<TRes>(path: string, init: RequestInit): Promise<TRes> {
   let res: Response;
   try {
-    res = await fetch(`${API_BASE_URL}${path}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-      signal,
-    });
+    res = await fetch(`${API_BASE_URL}${path}`, init);
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') {
       throw err;
@@ -630,6 +873,23 @@ async function postJson<TReq, TRes>(
     throw await parseErrorResponse(res);
   }
   return (await res.json()) as TRes;
+}
+
+async function getJson<TRes>(path: string, signal?: AbortSignal): Promise<TRes> {
+  return requestJson<TRes>(path, { method: 'GET', signal });
+}
+
+async function postJson<TReq, TRes>(
+  path: string,
+  payload: TReq,
+  signal?: AbortSignal
+): Promise<TRes> {
+  return requestJson<TRes>(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal,
+  });
 }
 
 export async function apiRecommend(
@@ -761,6 +1021,114 @@ export async function apiSendFeedback(
   }
   await waitWithAbort(160, signal);
   return { ok: true };
+}
+
+let mockCommentsStore: CommunityComment[] = [...MOCK_COMMUNITY_COMMENTS];
+
+export async function apiGetComments(
+  limit = 50,
+  signal?: AbortSignal
+): Promise<CommentsListResponse> {
+  if (!IS_MOCK_MODE) {
+    return getJson<CommentsListResponse>(`/comments?limit=${encodeURIComponent(limit)}`, signal);
+  }
+  await waitWithAbort(180, signal);
+  return {
+    comments: mockCommentsStore.slice(0, limit),
+    total: mockCommentsStore.length,
+  };
+}
+
+export async function apiPostComment(
+  req: CreateCommentRequest,
+  signal?: AbortSignal
+): Promise<CommunityComment> {
+  if (!IS_MOCK_MODE) {
+    return postJson<CreateCommentRequest, CommunityComment>('/comments', req, signal);
+  }
+  await waitWithAbort(220, signal);
+  const created: CommunityComment = {
+    id: `mock-${Date.now().toString(36)}`,
+    author_name: req.author_name,
+    flair: req.flair,
+    body: req.body,
+    gif_url: req.gif_url ?? null,
+    reply_to_id: req.reply_to_id ?? null,
+    reply_to_author: req.reply_to_author ?? null,
+    reply_to_snippet: req.reply_to_snippet ?? null,
+    created_at: new Date().toISOString(),
+  };
+  mockCommentsStore = [created, ...mockCommentsStore];
+  return created;
+}
+
+let mockUpdatesStore: DevUpdate[] = [...MOCK_DEV_UPDATES];
+
+export async function apiGetUpdates(
+  limit = 30,
+  signal?: AbortSignal
+): Promise<UpdatesListResponse> {
+  if (!IS_MOCK_MODE) {
+    return getJson<UpdatesListResponse>(`/updates?limit=${encodeURIComponent(limit)}`, signal);
+  }
+  await waitWithAbort(140, signal);
+  return {
+    updates: mockUpdatesStore.slice(0, limit),
+    total: mockUpdatesStore.length,
+  };
+}
+
+export async function apiPostUpdate(
+  req: CreateUpdateRequest,
+  adminKey: string
+): Promise<DevUpdate> {
+  if (!IS_MOCK_MODE) {
+    return requestJson<DevUpdate>('/updates', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Admin-Key': adminKey,
+      },
+      body: JSON.stringify(req),
+    });
+  }
+  await waitWithAbort(180);
+  const created: DevUpdate = {
+    id: `mock-u-${Date.now().toString(36)}`,
+    tag: req.tag,
+    title: req.title,
+    body: req.body,
+    created_at: new Date().toISOString(),
+  };
+  mockUpdatesStore = [created, ...mockUpdatesStore];
+  return created;
+}
+
+export async function apiDeleteUpdate(updateId: string, adminKey: string): Promise<{ ok: boolean }> {
+  if (!IS_MOCK_MODE) {
+    return requestJson<{ ok: boolean }>(`/updates/${encodeURIComponent(updateId)}`, {
+      method: 'DELETE',
+      headers: { 'X-Admin-Key': adminKey },
+    });
+  }
+  await waitWithAbort(120);
+  mockUpdatesStore = mockUpdatesStore.filter((u) => u.id !== updateId);
+  return { ok: true };
+}
+
+export async function apiSearchGifs(
+  query: string,
+  limit = 12,
+  signal?: AbortSignal
+): Promise<GifSearchResponse> {
+  if (!IS_MOCK_MODE) {
+    return getJson<GifSearchResponse>(
+      `/gifs/search?q=${encodeURIComponent(query)}&limit=${encodeURIComponent(limit)}`,
+      signal
+    );
+  }
+  await waitWithAbort(120, signal);
+  return { enabled: false, provider: null, results: [] };
 }
 
 // ============================================================================
@@ -918,6 +1286,144 @@ function useFeedback() {
   return { votes, notesSaved, submitVote, submitNote };
 }
 
+function useCommunityComments() {
+  const [comments, setComments] = useState<CommunityComment[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<ApiClientError | null>(null);
+
+  const loadComments = useCallback(async (signal?: AbortSignal) => {
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await apiGetComments(50, signal);
+      if (!signal?.aborted) {
+        setComments(data.comments);
+        setLoading(false);
+      }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      const apiErr =
+        err instanceof ApiClientError
+          ? err
+          : new ApiClientError('Could not load comments right now.', 0, 'UNKNOWN', 'server');
+      setError(apiErr);
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    loadComments(controller.signal);
+    return () => controller.abort();
+  }, [loadComments]);
+
+  const postComment = useCallback(
+    async (req: CreateCommentRequest): Promise<boolean> => {
+      setSubmitting(true);
+      setError(null);
+      try {
+        const created = await apiPostComment(req);
+        setComments((prev) => [created, ...prev]);
+        setSubmitting(false);
+        return true;
+      } catch (err) {
+        const apiErr =
+          err instanceof ApiClientError
+            ? err
+            : new ApiClientError('Failed to post comment.', 0, 'UNKNOWN', 'server');
+        setError(apiErr);
+        setSubmitting(false);
+        return false;
+      }
+    },
+    []
+  );
+
+  return { comments, loading, submitting, error, reload: () => loadComments(), postComment };
+}
+
+function useDevUpdates() {
+  const [updates, setUpdates] = useState<DevUpdate[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<ApiClientError | null>(null);
+
+  const loadUpdates = useCallback(async (signal?: AbortSignal) => {
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await apiGetUpdates(30, signal);
+      if (!signal?.aborted) {
+        setUpdates(data.updates);
+        setLoading(false);
+      }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      const apiErr =
+        err instanceof ApiClientError
+          ? err
+          : new ApiClientError('Could not load updates right now.', 0, 'UNKNOWN', 'server');
+      setError(apiErr);
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    loadUpdates(controller.signal);
+    return () => controller.abort();
+  }, [loadUpdates]);
+
+  const postUpdate = useCallback(
+    async (req: CreateUpdateRequest, adminKey: string): Promise<boolean> => {
+      setSubmitting(true);
+      setError(null);
+      try {
+        const created = await apiPostUpdate(req, adminKey);
+        setUpdates((prev) => [created, ...prev]);
+        setSubmitting(false);
+        return true;
+      } catch (err) {
+        const apiErr =
+          err instanceof ApiClientError
+            ? err
+            : new ApiClientError('Failed to publish update.', 0, 'UNKNOWN', 'server');
+        setError(apiErr);
+        setSubmitting(false);
+        return false;
+      }
+    },
+    []
+  );
+
+  const removeUpdate = useCallback(async (updateId: string, adminKey: string): Promise<boolean> => {
+    setError(null);
+    try {
+      await apiDeleteUpdate(updateId, adminKey);
+      setUpdates((prev) => prev.filter((u) => u.id !== updateId));
+      return true;
+    } catch (err) {
+      const apiErr =
+        err instanceof ApiClientError
+          ? err
+          : new ApiClientError('Failed to delete update.', 0, 'UNKNOWN', 'server');
+      setError(apiErr);
+      return false;
+    }
+  }, []);
+
+  return {
+    updates,
+    loading,
+    submitting,
+    error,
+    reload: () => loadUpdates(),
+    postUpdate,
+    removeUpdate,
+  };
+}
+
 // ============================================================================
 // 5. CRISP INLINE ICONS (zero external UI dependencies — src/components/Icons.tsx)
 // ============================================================================
@@ -1028,6 +1534,67 @@ const IconArrowRight = ({ className = 'w-4 h-4' }: { className?: string }) => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
     <path d="M5 12h14" />
     <path d="m12 5 7 7-7 7" />
+  </svg>
+);
+
+const IconRefresh = ({ className = 'w-3.5 h-3.5' }: { className?: string }) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+    <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+    <path d="M3 3v5h5" />
+    <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
+    <path d="M16 16h5v5" />
+  </svg>
+);
+
+const IconMessage = ({ className = 'w-4 h-4' }: { className?: string }) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+    <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+  </svg>
+);
+
+const IconChatBubbles = ({ className = 'w-4 h-4' }: { className?: string }) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+    <path d="M14 9a2 2 0 0 1-2 2H6l-4 4V4c0-1.1.9-2 2-2h8a2 2 0 0 1 2 2z" />
+    <path d="M18 9h2a2 2 0 0 1 2 2v11l-4-4h-6a2 2 0 0 1-2-2v-1" />
+  </svg>
+);
+
+const IconBell = ({ className = 'w-4 h-4' }: { className?: string }) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+    <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
+    <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
+  </svg>
+);
+
+const IconReply = ({ className = 'w-3.5 h-3.5' }: { className?: string }) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+    <polyline points="9 14 4 9 9 4" />
+    <path d="M20 20v-7a4 4 0 0 0-4-4H4" />
+  </svg>
+);
+
+const IconGif = ({ className = 'w-4 h-4' }: { className?: string }) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+    <rect x="2" y="5" width="20" height="14" rx="3" />
+    <path d="M9.5 10.5H7.5v3h2v-1.2H8.5" />
+    <path d="M12 10.5v3" />
+    <path d="M14.5 13.5v-3h2.2" />
+    <path d="M14.5 12h1.6" />
+  </svg>
+);
+
+const IconLock = ({ className = 'w-3.5 h-3.5' }: { className?: string }) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+    <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+    <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+  </svg>
+);
+
+const IconTrash = ({ className = 'w-3.5 h-3.5' }: { className?: string }) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+    <path d="M3 6h18" />
+    <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
+    <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
   </svg>
 );
 
@@ -2028,6 +2595,9 @@ const EmptyState: React.FC<{ hasActiveFilters: boolean; onResetFilters: () => vo
 function resolvePageFromLocation(): AppPage {
   if (typeof window === 'undefined') return 'home';
   const normalizedPath = window.location.pathname.replace(/\/+$/, '') || '/';
+  if (normalizedPath === '/community' || window.location.hash === '#community') {
+    return 'community';
+  }
   if (normalizedPath === '/faqs' || window.location.hash === '#faqs') {
     return 'faqs';
   }
@@ -2074,13 +2644,29 @@ interface TopNavProps {
   onNavigate: (target: AppPage) => void;
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
+  loungeOpen: boolean;
+  loungeTab: LoungeTab;
+  hasUnreadUpdates: boolean;
+  onToggleLounge: (tab: LoungeTab) => void;
 }
 
-const TopNav: React.FC<TopNavProps> = ({ page, onNavigate, theme, onToggleTheme }) => {
+const TopNav: React.FC<TopNavProps> = ({
+  page,
+  onNavigate,
+  theme,
+  onToggleTheme,
+  loungeOpen,
+  loungeTab,
+  hasUnreadUpdates,
+  onToggleLounge,
+}) => {
   const navLinks: { id: AppPage; href: string; label: string }[] = [
     { id: 'home', href: '/', label: 'Discover' },
     { id: 'faqs', href: '/faqs', label: 'FAQs' },
   ];
+
+  const chatActive = loungeOpen && loungeTab === 'general';
+  const updatesActive = loungeOpen && loungeTab === 'updates';
 
   return (
     <nav
@@ -2100,7 +2686,7 @@ const TopNav: React.FC<TopNavProps> = ({ page, onNavigate, theme, onToggleTheme 
         </span>
       </NavAnchor>
 
-      <div className="flex items-center gap-2 sm:gap-3">
+      <div className="flex items-center gap-2 sm:gap-2.5">
         <div className="flex items-center gap-1 rounded-xl border border-[var(--border)] bg-[var(--surface)]/75 p-1 backdrop-blur-md">
           {navLinks.map((item) => {
             const active = page === item.id;
@@ -2122,21 +2708,60 @@ const TopNav: React.FC<TopNavProps> = ({ page, onNavigate, theme, onToggleTheme 
           })}
         </div>
 
+        {/* Two-section top icon group: General Chat + Dev Updates */}
+        <div className="flex items-center gap-0.5 rounded-xl border border-[var(--border)] bg-[var(--surface)]/80 p-1 backdrop-blur-md">
+          <button
+            type="button"
+            onClick={() => onToggleLounge('general')}
+            aria-expanded={chatActive}
+            aria-label="Open community chat"
+            title="Community chat & GIFs"
+            className={`inline-flex h-7 w-7 items-center justify-center rounded-lg transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
+              chatActive
+                ? 'bg-[var(--accent)] text-white shadow-xs'
+                : 'text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)]'
+            }`}
+          >
+            <IconChatBubbles className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onToggleLounge('updates')}
+            aria-expanded={updatesActive}
+            aria-label="Open developer updates"
+            title="What changed (Creator updates)"
+            className={`relative inline-flex h-7 w-7 items-center justify-center rounded-lg transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
+              updatesActive
+                ? 'bg-[var(--accent)] text-white shadow-xs'
+                : 'text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)]'
+            }`}
+          >
+            <IconBell className="w-3.5 h-3.5" />
+            {hasUnreadUpdates && !updatesActive && (
+              <span
+                aria-hidden="true"
+                className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-rose-500 ring-2 ring-[var(--surface)]"
+              />
+            )}
+          </button>
+        </div>
+
         <button
           type="button"
           onClick={onToggleTheme}
           aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface)]/80 backdrop-blur-md px-3 py-1.5 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-hover)] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+          className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface)]/80 backdrop-blur-md px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-hover)] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
         >
           {theme === 'dark' ? (
             <>
               <IconSun className="w-3.5 h-3.5 text-amber-400" />
-              <span>Light</span>
+              <span className="hidden sm:inline">Light</span>
             </>
           ) : (
             <>
               <IconMoon className="w-3.5 h-3.5 text-indigo-500" />
-              <span>Dark</span>
+              <span className="hidden sm:inline">Dark</span>
             </>
           )}
         </button>
@@ -2149,13 +2774,28 @@ const TopNav: React.FC<TopNavProps> = ({ page, onNavigate, theme, onToggleTheme 
 // 12C. DEDICATED PAGE: FAQS (maps to src/pages/FaqPage.tsx)
 // ============================================================================
 
-interface FaqPageProps {
+interface LoungeNavProps {
+  loungeOpen: boolean;
+  loungeTab: LoungeTab;
+  hasUnreadUpdates: boolean;
+  onToggleLounge: (tab: LoungeTab) => void;
+}
+
+interface FaqPageProps extends LoungeNavProps {
   onNavigate: (target: AppPage) => void;
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
 }
 
-const FaqPage: React.FC<FaqPageProps> = ({ onNavigate, theme, onToggleTheme }) => {
+const FaqPage: React.FC<FaqPageProps> = ({
+  onNavigate,
+  theme,
+  onToggleTheme,
+  loungeOpen,
+  loungeTab,
+  hasUnreadUpdates,
+  onToggleLounge,
+}) => {
   const [activeCategory, setActiveCategory] = useState<FaqCategoryId>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [openIds, setOpenIds] = useState<Set<string>>(() => new Set([FAQ_ITEMS[0].id]));
@@ -2230,6 +2870,10 @@ const FaqPage: React.FC<FaqPageProps> = ({ onNavigate, theme, onToggleTheme }) =
           onNavigate={onNavigate}
           theme={theme}
           onToggleTheme={onToggleTheme}
+          loungeOpen={loungeOpen}
+          loungeTab={loungeTab}
+          hasUnreadUpdates={hasUnreadUpdates}
+          onToggleLounge={onToggleLounge}
         />
 
         <div className="relative z-10 mx-auto w-full max-w-4xl px-4 sm:px-6 pt-2 sm:pt-4">
@@ -2416,6 +3060,987 @@ const FaqPage: React.FC<FaqPageProps> = ({ onNavigate, theme, onToggleTheme }) =
 };
 
 // ============================================================================
+// 12D. DEDICATED PAGE: COMMUNITY WALL (maps to src/pages/CommunityPage.tsx)
+// ============================================================================
+
+function formatCommentTime(iso: string): string {
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return 'just now';
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return 'just now';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay < 30) return `${diffDay}d ago`;
+  return new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+function formatClockTime(iso: string): string {
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return '';
+  return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+const UPDATE_TAG_STYLES: Record<string, string> = {
+  Added: 'border-emerald-500/35 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300',
+  Improved: 'border-indigo-500/35 bg-indigo-500/15 text-indigo-700 dark:text-indigo-300',
+  Fixed: 'border-amber-500/35 bg-amber-500/15 text-amber-700 dark:text-amber-300',
+  Catalog: 'border-cyan-500/35 bg-cyan-500/15 text-cyan-700 dark:text-cyan-300',
+  Note: 'border-slate-500/35 bg-slate-500/15 text-slate-700 dark:text-slate-300',
+};
+
+function isAllowedGifLink(raw: string): boolean {
+  try {
+    const u = new URL(raw.trim());
+    const host = u.hostname.toLowerCase();
+    const allowedHosts = new Set([
+      'media.tenor.com',
+      'c.tenor.com',
+      'media1.tenor.com',
+      'media.giphy.com',
+      'media0.giphy.com',
+      'media1.giphy.com',
+      'media2.giphy.com',
+      'media3.giphy.com',
+      'media4.giphy.com',
+      'i.giphy.com',
+    ]);
+    return (
+      u.protocol === 'https:' &&
+      allowedHosts.has(host) &&
+      /\.(gif|webp)$/i.test(u.pathname)
+    );
+  } catch {
+    return false;
+  }
+}
+
+interface GifPickerTrayProps {
+  selectedGif: string | null;
+  onSelectGif: (url: string | null) => void;
+  onClose: () => void;
+}
+
+const GifPickerTray: React.FC<GifPickerTrayProps> = ({
+  selectedGif,
+  onSelectGif,
+  onClose,
+}) => {
+  const [searchTerm, setSearchTerm] = useState('');
+  const [pasteUrl, setPasteUrl] = useState(selectedGif ?? '');
+  const [gifResults, setGifResults] = useState<GifItem[]>([]);
+  const [providerEnabled, setProviderEnabled] = useState<boolean | null>(null);
+  const [searching, setSearching] = useState(false);
+  const [gifError, setGifError] = useState<string | null>(null);
+
+  const runGifSearch = useCallback(async (q: string) => {
+    setSearching(true);
+    setGifError(null);
+    try {
+      const res = await apiSearchGifs(q, 12);
+      setProviderEnabled(res.enabled);
+      setGifResults(res.results);
+    } catch (err) {
+      setGifError(err instanceof Error ? err.message : 'GIF search failed');
+    } finally {
+      setSearching(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    runGifSearch('');
+  }, [runGifSearch]);
+
+  const trimmedPaste = pasteUrl.trim();
+  const pasteValid = !trimmedPaste || isAllowedGifLink(trimmedPaste);
+
+  return (
+    <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] p-2.5 space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] font-semibold text-[var(--ink-muted)]">
+          Attach a GIF (Tenor / GIPHY)
+        </span>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close GIF picker"
+          className="rounded p-0.5 text-[var(--ink-subtle)] hover:text-[var(--ink)]"
+        >
+          <IconX className="w-3.5 h-3.5" />
+        </button>
+      </div>
+
+      {providerEnabled && (
+        <div className="space-y-2">
+          <div className="flex gap-1.5">
+            <input
+              type="text"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  runGifSearch(searchTerm);
+                }
+              }}
+              placeholder="Search anime / reaction GIFs…"
+              className="flex-1 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1 text-xs text-[var(--ink)] placeholder:text-[var(--ink-subtle)] focus:border-[var(--accent)] focus:outline-none"
+            />
+            <button
+              type="button"
+              onClick={() => runGifSearch(searchTerm)}
+              disabled={searching}
+              className="rounded-lg bg-[var(--accent)] px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-95 disabled:opacity-50"
+            >
+              {searching ? '…' : 'Search'}
+            </button>
+          </div>
+          {gifResults.length > 0 && (
+            <div className="grid grid-cols-3 gap-1.5 max-h-36 overflow-y-auto pr-0.5">
+              {gifResults.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    onSelectGif(item.url);
+                    setPasteUrl(item.url);
+                    onClose();
+                  }}
+                  title={item.title}
+                  className="overflow-hidden rounded-lg border border-[var(--border)] hover:border-[var(--accent)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+                >
+                  <img
+                    src={item.preview_url}
+                    alt={item.title}
+                    loading="lazy"
+                    referrerPolicy="no-referrer"
+                    className="h-16 w-full object-cover"
+                  />
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {gifError && <p className="text-[11px] text-rose-500">{gifError}</p>}
+
+      <div className="flex gap-1.5">
+        <input
+          type="url"
+          value={pasteUrl}
+          onChange={(e) => setPasteUrl(e.target.value)}
+          placeholder="Paste https://media.tenor.com/... or media.giphy.com/...gif"
+          className="flex-1 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1 text-[11px] text-[var(--ink)] placeholder:text-[var(--ink-subtle)] focus:border-[var(--accent)] focus:outline-none"
+        />
+        <button
+          type="button"
+          disabled={!trimmedPaste || !pasteValid}
+          onClick={() => {
+            if (trimmedPaste && pasteValid) {
+              onSelectGif(trimmedPaste);
+              onClose();
+            }
+          }}
+          className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-[11px] font-semibold text-[var(--ink)] hover:border-[var(--accent)] disabled:opacity-40"
+        >
+          Use
+        </button>
+      </div>
+      {trimmedPaste && !pasteValid && (
+        <p className="text-[10px] text-rose-500">
+          Use a direct https:// Tenor or GIPHY link ending in .gif or .webp.
+        </p>
+      )}
+    </div>
+  );
+};
+
+interface LoungePopoverProps {
+  open: boolean;
+  tab: LoungeTab;
+  onSelectTab: (tab: LoungeTab) => void;
+  onClose: () => void;
+  hasUnreadUpdates: boolean;
+  persona: CommunityPersona;
+  onRerollPersona: () => void;
+  commentsState: ReturnType<typeof useCommunityComments>;
+  updatesState: ReturnType<typeof useDevUpdates>;
+}
+
+const LoungePopover: React.FC<LoungePopoverProps> = ({
+  open,
+  tab,
+  onSelectTab,
+  onClose,
+  hasUnreadUpdates,
+  persona,
+  onRerollPersona,
+  commentsState,
+  updatesState,
+}) => {
+  const [draft, setDraft] = useState('');
+  const [gifUrl, setGifUrl] = useState<string | null>(null);
+  const [gifPickerOpen, setGifPickerOpen] = useState(false);
+  const [replyTarget, setReplyTarget] = useState<CommunityComment | null>(null);
+
+  const [adminOpen, setAdminOpen] = useState(false);
+  const [adminKey, setAdminKey] = useState('');
+  const [updTag, setUpdTag] = useState<UpdateTag>('Added');
+  const [updTitle, setUpdTitle] = useState('');
+  const [updBody, setUpdBody] = useState('');
+
+  const feedBottomRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
+  useEffect(() => {
+    if (open && tab === 'general') {
+      feedBottomRef.current?.scrollIntoView({ behavior: 'auto' });
+    }
+  }, [open, tab, commentsState.comments.length]);
+
+  if (!open) return null;
+
+  const chronologicalComments = [...commentsState.comments].reverse();
+  const canSendComment = (draft.trim().length >= 2 || Boolean(gifUrl)) && !commentsState.submitting;
+
+  const handleSendChat = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!canSendComment) return;
+    const snippetSource = replyTarget
+      ? replyTarget.body || (replyTarget.gif_url ? '[GIF]' : '')
+      : '';
+    const ok = await commentsState.postComment({
+      author_name: persona.author_name,
+      flair: persona.flair,
+      body: draft.trim(),
+      gif_url: gifUrl,
+      reply_to_id: replyTarget?.id ?? null,
+      reply_to_author: replyTarget?.author_name ?? null,
+      reply_to_snippet: snippetSource ? snippetSource.slice(0, 72) : null,
+    });
+    if (ok) {
+      setDraft('');
+      setGifUrl(null);
+      setReplyTarget(null);
+      setGifPickerOpen(false);
+    }
+  };
+
+  const handlePublishUpdate = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!adminKey.trim() || updTitle.trim().length < 2 || updBody.trim().length < 4) return;
+    const ok = await updatesState.postUpdate(
+      { tag: updTag, title: updTitle.trim(), body: updBody.trim() },
+      adminKey.trim()
+    );
+    if (ok) {
+      setUpdTitle('');
+      setUpdBody('');
+    }
+  };
+
+  return (
+    <aside
+      aria-label="Community chat and creator updates"
+      className="fixed top-[4.4rem] right-3 sm:right-6 z-50 flex w-[calc(100vw-1.5rem)] sm:w-[410px] max-h-[80vh] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--surface)] shadow-2xl"
+    >
+      {/* Top two-tab header */}
+      <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg-subtle)]/70 px-3 py-2.5">
+        <div className="flex items-center gap-1 rounded-xl border border-[var(--border)] bg-[var(--bg)] p-0.5">
+          <button
+            type="button"
+            onClick={() => onSelectTab('general')}
+            className={`rounded-lg px-3 py-1 text-xs font-semibold transition-colors ${
+              tab === 'general'
+                ? 'bg-[var(--ink)] text-[var(--bg)] shadow-xs'
+                : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
+            }`}
+          >
+            General
+          </button>
+          <button
+            type="button"
+            onClick={() => onSelectTab('updates')}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-semibold transition-colors ${
+              tab === 'updates'
+                ? 'bg-[var(--ink)] text-[var(--bg)] shadow-xs'
+                : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
+            }`}
+          >
+            <span>Updates</span>
+            {hasUnreadUpdates && tab !== 'updates' && (
+              <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />
+            )}
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close panel"
+          className="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink)] transition-colors"
+        >
+          <IconX className="w-4 h-4" />
+        </button>
+      </div>
+
+      {tab === 'general' ? (
+        <>
+          {/* Live chat messages */}
+          <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-3 min-h-[240px]">
+            {commentsState.loading ? (
+              <div className="space-y-2.5">
+                {[0, 1, 2].map((i) => (
+                  <div
+                    key={i}
+                    className="h-14 animate-pulse rounded-xl bg-[var(--bg-subtle)]"
+                  />
+                ))}
+              </div>
+            ) : chronologicalComments.length > 0 ? (
+              chronologicalComments.map((c) => (
+                <div key={c.id} className="group space-y-1">
+                  {c.reply_to_author && (
+                    <div className="flex items-center gap-1 pl-1 text-[11px] text-[var(--ink-subtle)]">
+                      <IconReply className="w-3 h-3 shrink-0" />
+                      <span className="font-semibold text-[var(--ink-muted)]">
+                        {c.reply_to_author}
+                      </span>
+                      {c.reply_to_snippet && (
+                        <span className="truncate max-w-[240px]">{c.reply_to_snippet}</span>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1 text-[13px] leading-snug">
+                      <span className="mr-1.5 font-mono text-[10px] text-[var(--ink-subtle)]">
+                        {formatClockTime(c.created_at)}
+                      </span>
+                      <span className="mr-1.5 font-semibold text-[var(--ink)]">
+                        {c.author_name}
+                      </span>
+                      <span
+                        className={`mr-1.5 inline-flex items-center rounded-full border px-1.5 py-0 text-[10px] font-semibold align-middle ${getFlairBadgeClass(
+                          c.flair
+                        )}`}
+                      >
+                        {c.flair}
+                      </span>
+                      {c.body && (
+                        <span className="whitespace-pre-line break-words text-[var(--ink-muted)]">
+                          {c.body}
+                        </span>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setReplyTarget(c)}
+                      title={`Reply to ${c.author_name}`}
+                      aria-label={`Reply to ${c.author_name}`}
+                      className="shrink-0 rounded p-1 text-[var(--ink-subtle)] opacity-70 sm:opacity-0 sm:group-hover:opacity-100 hover:bg-[var(--bg-subtle)] hover:text-[var(--accent)] transition-all"
+                    >
+                      <IconReply className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  {c.gif_url && (
+                    <div className="pl-1 pt-0.5">
+                      <img
+                        src={c.gif_url}
+                        alt="Chat reaction GIF"
+                        loading="lazy"
+                        referrerPolicy="no-referrer"
+                        className="max-h-44 w-auto rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] object-contain"
+                      />
+                    </div>
+                  )}
+                </div>
+              ))
+            ) : (
+              <div className="py-10 text-center text-xs text-[var(--ink-muted)]">
+                No messages yet — say hi as {persona.flair}!
+              </div>
+            )}
+            <div ref={feedBottomRef} />
+          </div>
+
+          {/* Composer footer */}
+          <form
+            onSubmit={handleSendChat}
+            className="border-t border-[var(--border)] bg-[var(--bg-subtle)]/50 p-3 space-y-2"
+          >
+            {/* Active anonymous persona + reroll */}
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="truncate font-mono text-[11px] font-semibold text-[var(--ink)]">
+                  {persona.author_name}
+                </span>
+                <span
+                  className={`shrink-0 rounded-full border px-2 py-0 text-[10px] font-semibold ${getFlairBadgeClass(
+                    persona.flair
+                  )}`}
+                >
+                  {persona.flair}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={onRerollPersona}
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-[10px] font-semibold text-[var(--ink-muted)] hover:border-[var(--accent)] hover:text-[var(--accent)] transition-colors"
+              >
+                <IconRefresh className="w-3 h-3" />
+                <span>Reroll</span>
+              </button>
+            </div>
+
+            {replyTarget && (
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1 text-[11px] text-[var(--ink-muted)]">
+                <span className="truncate">
+                  Replying to <strong className="text-[var(--ink)]">{replyTarget.author_name}</strong>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setReplyTarget(null)}
+                  aria-label="Cancel reply"
+                  className="text-[var(--ink-subtle)] hover:text-[var(--ink)]"
+                >
+                  <IconX className="w-3 h-3" />
+                </button>
+              </div>
+            )}
+
+            {gifUrl && (
+              <div className="relative inline-block">
+                <img
+                  src={gifUrl}
+                  alt="Selected GIF preview"
+                  referrerPolicy="no-referrer"
+                  className="h-20 w-auto rounded-lg border border-[var(--border)] object-contain"
+                />
+                <button
+                  type="button"
+                  onClick={() => setGifUrl(null)}
+                  aria-label="Remove attached GIF"
+                  className="absolute -top-1.5 -right-1.5 rounded-full bg-[var(--ink)] p-0.5 text-[var(--bg)] shadow"
+                >
+                  <IconX className="w-3 h-3" />
+                </button>
+              </div>
+            )}
+
+            {gifPickerOpen && (
+              <GifPickerTray
+                selectedGif={gifUrl}
+                onSelectGif={setGifUrl}
+                onClose={() => setGifPickerOpen(false)}
+              />
+            )}
+
+            {commentsState.error && (
+              <p className="text-[11px] text-rose-500">{commentsState.error.message}</p>
+            )}
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setGifPickerOpen((v) => !v)}
+                aria-label="Attach GIF"
+                title="Add GIF"
+                className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition-colors ${
+                  gifPickerOpen || gifUrl
+                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                    : 'border-[var(--border)] bg-[var(--bg)] text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                }`}
+              >
+                <IconGif className="w-4 h-4" />
+              </button>
+
+              <input
+                type="text"
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                maxLength={400}
+                placeholder={`Chat as ${persona.author_name}…`}
+                aria-label="Send a message"
+                className="min-w-0 flex-1 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-xs text-[var(--ink)] placeholder:text-[var(--ink-subtle)] focus:border-[var(--accent)] focus:outline-none"
+              />
+
+              <button
+                type="submit"
+                disabled={!canSendComment}
+                aria-label="Send comment"
+                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--accent)] text-white hover:opacity-95 disabled:opacity-40 disabled:cursor-not-allowed transition-opacity"
+              >
+                <IconSend className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </form>
+        </>
+      ) : (
+        <>
+          {/* Creator Updates / Changelog Tab */}
+          <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-3 min-h-[240px]">
+            <p className="text-[11px] text-[var(--ink-subtle)]">
+              Notes from the creator on changes shipped from your feedback.
+            </p>
+
+            {updatesState.loading ? (
+              <div className="space-y-2.5">
+                {[0, 1].map((i) => (
+                  <div
+                    key={i}
+                    className="h-20 animate-pulse rounded-xl bg-[var(--bg-subtle)]"
+                  />
+                ))}
+              </div>
+            ) : updatesState.updates.length > 0 ? (
+              updatesState.updates.map((upd) => (
+                <article
+                  key={upd.id}
+                  className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3 space-y-1.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span
+                      className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                        UPDATE_TAG_STYLES[upd.tag] ?? UPDATE_TAG_STYLES.Note
+                      }`}
+                    >
+                      {upd.tag}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <time
+                        dateTime={upd.created_at}
+                        className="text-[10px] text-[var(--ink-subtle)]"
+                      >
+                        {formatCommentTime(upd.created_at)}
+                      </time>
+                      {adminOpen && adminKey.trim() && (
+                        <button
+                          type="button"
+                          onClick={() => updatesState.removeUpdate(upd.id, adminKey.trim())}
+                          aria-label="Delete update"
+                          className="text-[var(--ink-subtle)] hover:text-rose-500"
+                        >
+                          <IconTrash className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <h3 className="text-xs font-bold text-[var(--ink)]">{upd.title}</h3>
+                  <p className="whitespace-pre-line text-xs leading-relaxed text-[var(--ink-muted)]">
+                    {upd.body}
+                  </p>
+                </article>
+              ))
+            ) : (
+              <div className="rounded-xl border border-dashed border-[var(--border)] px-4 py-8 text-center text-xs text-[var(--ink-muted)]">
+                No update notes yet — drop suggestions in General!
+              </div>
+            )}
+          </div>
+
+          {/* Discreet Creator Admin Footer */}
+          <div className="border-t border-[var(--border)] bg-[var(--bg-subtle)]/50 px-3 py-2.5">
+            <div className="flex items-center justify-between">
+              <button
+                type="button"
+                onClick={() => setAdminOpen((v) => !v)}
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--ink-subtle)] hover:text-[var(--ink)] transition-colors"
+              >
+                <IconLock className="w-3 h-3" />
+                <span>{adminOpen ? 'Hide creator composer' : 'Creator post'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={updatesState.reload}
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--ink-subtle)] hover:text-[var(--accent)]"
+              >
+                <IconRefresh className="w-3 h-3" />
+                <span>Refresh</span>
+              </button>
+            </div>
+
+            {adminOpen && (
+              <form onSubmit={handlePublishUpdate} className="mt-2.5 space-y-2">
+                <div className="flex gap-1.5">
+                  <select
+                    value={updTag}
+                    onChange={(e) => setUpdTag(e.target.value as UpdateTag)}
+                    aria-label="Update tag"
+                    className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2 py-1 text-xs text-[var(--ink)]"
+                  >
+                    <option value="Added">Added</option>
+                    <option value="Improved">Improved</option>
+                    <option value="Fixed">Fixed</option>
+                    <option value="Catalog">Catalog</option>
+                    <option value="Note">Note</option>
+                  </select>
+                  <input
+                    type="password"
+                    value={adminKey}
+                    onChange={(e) => setAdminKey(e.target.value)}
+                    placeholder="Creator ADMIN_KEY"
+                    aria-label="Creator admin key"
+                    className="min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1 text-xs text-[var(--ink)] placeholder:text-[var(--ink-subtle)] focus:border-[var(--accent)] focus:outline-none"
+                  />
+                </div>
+                <input
+                  type="text"
+                  value={updTitle}
+                  onChange={(e) => setUpdTitle(e.target.value)}
+                  maxLength={90}
+                  placeholder="Short headline (e.g. Fixed manhwa tag weights)"
+                  className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-xs text-[var(--ink)] placeholder:text-[var(--ink-subtle)] focus:border-[var(--accent)] focus:outline-none"
+                />
+                <textarea
+                  value={updBody}
+                  onChange={(e) => setUpdBody(e.target.value)}
+                  rows={2}
+                  maxLength={600}
+                  placeholder="What changed based on feedback…"
+                  className="w-full resize-none rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-xs text-[var(--ink)] placeholder:text-[var(--ink-subtle)] focus:border-[var(--accent)] focus:outline-none"
+                />
+                {updatesState.error && (
+                  <p className="text-[11px] text-rose-500">{updatesState.error.message}</p>
+                )}
+                <button
+                  type="submit"
+                  disabled={
+                    !adminKey.trim() ||
+                    updTitle.trim().length < 2 ||
+                    updBody.trim().length < 4 ||
+                    updatesState.submitting
+                  }
+                  className="w-full rounded-lg bg-[var(--accent)] py-1.5 text-xs font-semibold text-white hover:opacity-95 disabled:opacity-40"
+                >
+                  {updatesState.submitting ? 'Publishing…' : 'Publish update'}
+                </button>
+              </form>
+            )}
+          </div>
+        </>
+      )}
+    </aside>
+  );
+};
+
+interface CommunityPageProps extends LoungeNavProps {
+  onNavigate: (target: AppPage) => void;
+  theme: 'light' | 'dark';
+  onToggleTheme: () => void;
+  persona: CommunityPersona;
+  onRerollPersona: () => void;
+  commentsState: ReturnType<typeof useCommunityComments>;
+}
+
+const CommunityPage: React.FC<CommunityPageProps> = ({
+  onNavigate,
+  theme,
+  onToggleTheme,
+  loungeOpen,
+  loungeTab,
+  hasUnreadUpdates,
+  onToggleLounge,
+  persona,
+  onRerollPersona,
+  commentsState,
+}) => {
+  const [draft, setDraft] = useState('');
+  const [gifUrl, setGifUrl] = useState<string | null>(null);
+  const [gifPickerOpen, setGifPickerOpen] = useState(false);
+  const [justPosted, setJustPosted] = useState(false);
+  const { comments, loading, submitting, error, reload, postComment } = commentsState;
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    const body = draft.trim();
+    if ((body.length < 2 && !gifUrl) || submitting) return;
+    const ok = await postComment({
+      author_name: persona.author_name,
+      flair: persona.flair,
+      body,
+      gif_url: gifUrl,
+    });
+    if (ok) {
+      setDraft('');
+      setGifUrl(null);
+      setGifPickerOpen(false);
+      setJustPosted(true);
+      window.setTimeout(() => setJustPosted(false), 2600);
+    }
+  };
+
+  const canPost = (draft.trim().length >= 2 || Boolean(gifUrl)) && !submitting;
+
+  return (
+    <>
+      <header className="relative overflow-hidden border-b border-[var(--border)] bg-[var(--bg-subtle)]/50">
+        <JustWatchHeroBackdrop isDark={theme === 'dark'} />
+        <TopNav
+          page="community"
+          onNavigate={onNavigate}
+          theme={theme}
+          onToggleTheme={onToggleTheme}
+          loungeOpen={loungeOpen}
+          loungeTab={loungeTab}
+          hasUnreadUpdates={hasUnreadUpdates}
+          onToggleLounge={onToggleLounge}
+        />
+
+        <div className="relative z-10 mx-auto max-w-4xl px-4 sm:px-6 pt-2 pb-10 sm:pb-12">
+          <NavAnchor
+            href="/"
+            onNavigate={() => onNavigate('home')}
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--ink-muted)] hover:text-[var(--accent)] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] rounded"
+          >
+            <IconArrowLeft className="w-3.5 h-3.5" />
+            <span>Back to Recommender</span>
+          </NavAnchor>
+
+          <h1 className="mt-4 text-3xl sm:text-4xl font-extrabold tracking-tight text-[var(--ink)]">
+            Community Wall
+          </h1>
+          <p className="mt-2.5 text-sm sm:text-base text-[var(--ink-muted)] max-w-2xl">
+            Share hidden gems, trope requests, or feedback on Koma. No accounts or logins—everyone gets an anonymous reader alias and flair.
+          </p>
+        </div>
+      </header>
+
+      <main className="flex-1 mx-auto w-full max-w-4xl px-4 sm:px-6 py-8 sm:py-10 space-y-8">
+        {/* Persona & Comment Composer */}
+        <section
+          aria-label="Write a community comment"
+          className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6 shadow-sm"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[var(--border)]">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-medium text-[var(--ink-subtle)]">
+                Posting as
+              </span>
+              <span className="font-mono text-xs sm:text-sm font-semibold text-[var(--ink)]">
+                {persona.author_name}
+              </span>
+              <span
+                className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${getFlairBadgeClass(
+                  persona.flair
+                )}`}
+              >
+                {persona.flair}
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={onRerollPersona}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] px-3 py-1.5 text-xs font-semibold text-[var(--ink)] hover:border-[var(--accent)] hover:text-[var(--accent)] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+            >
+              <IconRefresh className="w-3.5 h-3.5" />
+              <span>Reroll flair</span>
+            </button>
+          </div>
+
+          <form onSubmit={handleSubmit} className="mt-4 space-y-3">
+            <textarea
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              rows={3}
+              maxLength={400}
+              placeholder="Drop a favorite hidden gem, a search prompt that worked well, or a suggestion for Koma…"
+              aria-label="Community comment"
+              className="w-full resize-y rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3.5 py-2.5 text-sm text-[var(--ink)] placeholder:text-[var(--ink-subtle)] focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/25"
+            />
+
+            {gifUrl && (
+              <div className="relative inline-block">
+                <img
+                  src={gifUrl}
+                  alt="Selected GIF preview"
+                  referrerPolicy="no-referrer"
+                  className="h-24 w-auto rounded-xl border border-[var(--border)] object-contain"
+                />
+                <button
+                  type="button"
+                  onClick={() => setGifUrl(null)}
+                  aria-label="Remove attached GIF"
+                  className="absolute -top-2 -right-2 rounded-full bg-[var(--ink)] p-1 text-[var(--bg)] shadow"
+                >
+                  <IconX className="w-3 h-3" />
+                </button>
+              </div>
+            )}
+
+            {gifPickerOpen && (
+              <GifPickerTray
+                selectedGif={gifUrl}
+                onSelectGif={setGifUrl}
+                onClose={() => setGifPickerOpen(false)}
+              />
+            )}
+
+            {error && (
+              <div
+                role="alert"
+                className="flex items-center gap-2 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-2 text-xs text-rose-700 dark:text-rose-200"
+              >
+                <IconAlert className="w-4 h-4 shrink-0" />
+                <span>{error.message}</span>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setGifPickerOpen((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                    gifPickerOpen || gifUrl
+                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                      : 'border-[var(--border)] bg-[var(--bg)] text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                  }`}
+                >
+                  <IconGif className="w-4 h-4" />
+                  <span>GIF</span>
+                </button>
+                <p className="text-[11px] text-[var(--ink-subtle)]">
+                  Zero login · {draft.length}/400
+                </p>
+              </div>
+
+              <div className="flex items-center gap-3">
+                {justPosted && (
+                  <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+                    <IconCheck className="w-3.5 h-3.5" />
+                    Posted!
+                  </span>
+                )}
+                <button
+                  type="submit"
+                  disabled={!canPost}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2 text-xs font-semibold text-white shadow-sm hover:opacity-95 disabled:opacity-45 disabled:cursor-not-allowed transition-opacity focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+                >
+                  <IconSend className="w-3.5 h-3.5" />
+                  <span>{submitting ? 'Posting…' : 'Post comment'}</span>
+                </button>
+              </div>
+            </div>
+          </form>
+        </section>
+
+        {/* Public Comment Feed */}
+        <section aria-label="Recent community comments" className="space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="inline-flex items-center gap-2 text-sm font-bold uppercase tracking-wider text-[var(--ink-subtle)]">
+              <IconMessage className="w-4 h-4 text-[var(--accent)]" />
+              <span>Recent comments ({comments.length})</span>
+            </h2>
+            <button
+              type="button"
+              onClick={reload}
+              disabled={loading}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--ink-muted)] hover:text-[var(--accent)] disabled:opacity-50 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] rounded"
+            >
+              <IconRefresh className="w-3.5 h-3.5" />
+              <span>Refresh</span>
+            </button>
+          </div>
+
+          {loading ? (
+            <div className="space-y-3">
+              {[0, 1, 2].map((i) => (
+                <div
+                  key={i}
+                  className="h-24 animate-pulse rounded-2xl border border-[var(--border)] bg-[var(--surface)]"
+                />
+              ))}
+            </div>
+          ) : comments.length > 0 ? (
+            <div className="space-y-3">
+              {comments.map((comment) => (
+                <article
+                  key={comment.id}
+                  className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-5 py-4"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-xs sm:text-sm font-semibold text-[var(--ink)]">
+                        {comment.author_name}
+                      </span>
+                      <span
+                        className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${getFlairBadgeClass(
+                          comment.flair
+                        )}`}
+                      >
+                        {comment.flair}
+                      </span>
+                    </div>
+                    <time
+                      dateTime={comment.created_at}
+                      className="text-[11px] text-[var(--ink-subtle)]"
+                    >
+                      {formatCommentTime(comment.created_at)}
+                    </time>
+                  </div>
+                  {comment.reply_to_author && (
+                    <div className="mb-1.5 flex items-center gap-1 text-xs text-[var(--ink-subtle)]">
+                      <IconReply className="w-3.5 h-3.5 shrink-0" />
+                      <span>Replying to</span>
+                      <span className="font-semibold text-[var(--ink-muted)]">
+                        {comment.reply_to_author}
+                      </span>
+                      {comment.reply_to_snippet && (
+                        <span className="truncate max-w-sm">{comment.reply_to_snippet}</span>
+                      )}
+                    </div>
+                  )}
+                  {comment.body && (
+                    <p className="mt-2.5 whitespace-pre-line text-sm leading-relaxed text-[var(--ink-muted)]">
+                      {comment.body}
+                    </p>
+                  )}
+                  {comment.gif_url && (
+                    <div className="mt-3">
+                      <img
+                        src={comment.gif_url}
+                        alt="Community GIF"
+                        loading="lazy"
+                        referrerPolicy="no-referrer"
+                        className="max-h-60 w-auto rounded-xl border border-[var(--border)] object-contain"
+                      />
+                    </div>
+                  )}
+                </article>
+              ))}
+            </div>
+          ) : (
+            <div className="rounded-2xl border border-dashed border-[var(--border)] bg-[var(--surface)] px-6 py-12 text-center">
+              <p className="text-base font-semibold text-[var(--ink)]">
+                No comments yet
+              </p>
+              <p className="mt-1.5 text-sm text-[var(--ink-muted)]">
+                Be the first {persona.flair} to leave a note or recommendation!
+              </p>
+            </div>
+          )}
+        </section>
+      </main>
+    </>
+  );
+};
+
+// ============================================================================
 // 13. COMPONENT: FOOTER (maps to src/components/Footer.tsx)
 // ============================================================================
 
@@ -2433,14 +4058,42 @@ const Footer: React.FC<FooterProps> = ({ page, onNavigate }) => (
         database instantly without re-running AI.
       </p>
       <div className="flex flex-wrap items-center gap-3 shrink-0">
-        <NavAnchor
-          href={page === 'faqs' ? '/' : '/faqs'}
-          onNavigate={() => onNavigate(page === 'faqs' ? 'home' : 'faqs')}
-          className="font-semibold text-[var(--ink)] hover:text-[var(--accent)] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] rounded"
-        >
-          {page === 'faqs' ? 'Recommender' : 'FAQs'}
-        </NavAnchor>
-        <span aria-hidden="true">·</span>
+        {page !== 'home' && (
+          <>
+            <NavAnchor
+              href="/"
+              onNavigate={() => onNavigate('home')}
+              className="font-semibold text-[var(--ink)] hover:text-[var(--accent)] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] rounded"
+            >
+              Recommender
+            </NavAnchor>
+            <span aria-hidden="true">·</span>
+          </>
+        )}
+        {page !== 'community' && (
+          <>
+            <NavAnchor
+              href="/community"
+              onNavigate={() => onNavigate('community')}
+              className="font-semibold text-[var(--ink)] hover:text-[var(--accent)] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] rounded"
+            >
+              Community
+            </NavAnchor>
+            <span aria-hidden="true">·</span>
+          </>
+        )}
+        {page !== 'faqs' && (
+          <>
+            <NavAnchor
+              href="/faqs"
+              onNavigate={() => onNavigate('faqs')}
+              className="font-semibold text-[var(--ink)] hover:text-[var(--accent)] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] rounded"
+            >
+              FAQs
+            </NavAnchor>
+            <span aria-hidden="true">·</span>
+          </>
+        )}
         <span>Adult (18+) content is strictly opt-in.</span>
         {IS_MOCK_MODE && (
           <span className="rounded-md border border-[var(--border)] bg-[var(--bg-subtle)] px-2 py-0.5 font-mono text-[10px] text-[var(--ink-subtle)]">
@@ -2472,13 +4125,16 @@ export default function App() {
 
   useEffect(() => {
     document.title =
-      page === 'faqs'
+      page === 'community'
+        ? 'Community — Koma Manga & Manhwa Guide'
+        : page === 'faqs'
         ? 'FAQs — Koma Manga & Manhwa Guide'
         : 'Koma — Manga & Manhwa Guide';
   }, [page]);
 
   const navigateTo = useCallback((target: AppPage) => {
-    const nextPath = target === 'faqs' ? '/faqs' : '/';
+    const nextPath =
+      target === 'community' ? '/community' : target === 'faqs' ? '/faqs' : '/';
     try {
       if (window.location.pathname !== nextPath || window.location.hash !== '') {
         window.history.pushState({ page: target }, '', nextPath);
@@ -2529,6 +4185,66 @@ export default function App() {
   const recommendHook = useRecommend();
   const refilterHook = useRefilter();
   const { votes, notesSaved, submitVote, submitNote } = useFeedback();
+
+  // Shared top-right Lounge (General Chat + Creator Updates) state
+  const [loungeOpen, setLoungeOpen] = useState(false);
+  const [loungeTab, setLoungeTab] = useState<LoungeTab>('general');
+  const [persona, setPersona] = useState<CommunityPersona>(() =>
+    loadOrCreateCommunityPersona()
+  );
+  const commentsState = useCommunityComments();
+  const updatesState = useDevUpdates();
+  const [seenUpdateId, setSeenUpdateId] = useState<string | null>(() => {
+    try {
+      return window.localStorage.getItem(SEEN_UPDATE_KEY);
+    } catch {
+      return null;
+    }
+  });
+
+  const latestUpdateId = updatesState.updates[0]?.id ?? null;
+  const hasUnreadUpdates = Boolean(latestUpdateId && latestUpdateId !== seenUpdateId);
+
+  const markUpdatesSeen = useCallback((id: string | null) => {
+    if (!id) return;
+    setSeenUpdateId(id);
+    try {
+      window.localStorage.setItem(SEEN_UPDATE_KEY, id);
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
+  const handleToggleLounge = useCallback(
+    (targetTab: LoungeTab) => {
+      if (loungeOpen && loungeTab === targetTab) {
+        setLoungeOpen(false);
+        return;
+      }
+      setLoungeTab(targetTab);
+      setLoungeOpen(true);
+      if (targetTab === 'updates') {
+        markUpdatesSeen(latestUpdateId);
+      }
+    },
+    [loungeOpen, loungeTab, latestUpdateId, markUpdatesSeen]
+  );
+
+  const handleSelectLoungeTab = useCallback(
+    (targetTab: LoungeTab) => {
+      setLoungeTab(targetTab);
+      if (targetTab === 'updates') {
+        markUpdatesSeen(latestUpdateId);
+      }
+    },
+    [latestUpdateId, markUpdatesSeen]
+  );
+
+  const handleRerollPersona = useCallback(() => {
+    const next = generateRandomPersona(persona.flair);
+    setPersona(next);
+    saveCommunityPersona(next);
+  }, [persona.flair]);
 
   // Execute POST /recommend
   const runRecommend = useCallback(
@@ -2684,11 +4400,28 @@ export default function App() {
         }
       `}</style>
 
-      {page === 'faqs' ? (
+      {page === 'community' ? (
+        <CommunityPage
+          onNavigate={navigateTo}
+          theme={theme}
+          onToggleTheme={toggleTheme}
+          loungeOpen={loungeOpen}
+          loungeTab={loungeTab}
+          hasUnreadUpdates={hasUnreadUpdates}
+          onToggleLounge={handleToggleLounge}
+          persona={persona}
+          onRerollPersona={handleRerollPersona}
+          commentsState={commentsState}
+        />
+      ) : page === 'faqs' ? (
         <FaqPage
           onNavigate={navigateTo}
           theme={theme}
           onToggleTheme={toggleTheme}
+          loungeOpen={loungeOpen}
+          loungeTab={loungeTab}
+          hasUnreadUpdates={hasUnreadUpdates}
+          onToggleLounge={handleToggleLounge}
         />
       ) : (
         <>
@@ -2702,6 +4435,10 @@ export default function App() {
               onNavigate={navigateTo}
               theme={theme}
               onToggleTheme={toggleTheme}
+              loungeOpen={loungeOpen}
+              loungeTab={loungeTab}
+              hasUnreadUpdates={hasUnreadUpdates}
+              onToggleLounge={handleToggleLounge}
             />
 
             {/* Centered Hero Headline + Search Box */}
@@ -2828,6 +4565,19 @@ export default function App() {
 
       {/* Footer */}
       <Footer page={page} onNavigate={navigateTo} />
+
+      {/* Top-Right Two-Tab Community Chat & Creator Updates Drawer */}
+      <LoungePopover
+        open={loungeOpen}
+        tab={loungeTab}
+        onSelectTab={handleSelectLoungeTab}
+        onClose={() => setLoungeOpen(false)}
+        hasUnreadUpdates={hasUnreadUpdates}
+        persona={persona}
+        onRerollPersona={handleRerollPersona}
+        commentsState={commentsState}
+        updatesState={updatesState}
+      />
 
       {/* 18+ Confirmation Modal */}
       <AgeGateModal
