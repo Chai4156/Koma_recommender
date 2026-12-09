@@ -126,7 +126,6 @@ Tests: `.venv/bin/python -m pytest backend/test_api.py -v` and `cd frontend && n
 - Use stored `/feedback` votes and notes to tune reranking weights.
 - Clean tag synonyms (`suggest_synonyms.py`) and grow a multi-rater eval set.
 - Add persistent reading lists so returning readers aren't re-typing favorites.
-- Find affordable hosting for the ~260 MB SQLite index (`[LIVE_DEMO_URL]`).
 - Automatic import of file dumps from mangabaka for upto date titles.
 
 **Data & attribution:** Metadata comes from **[MangaBaka](https://mangabaka.org)** ([CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)), cross-referencing [MangaUpdates](https://www.mangaupdates.com), [AniList](https://anilist.co), [MyAnimeList](https://myanimelist.net), [Anime-Planet](https://www.anime-planet.com), [Kitsu](https://kitsu.app), [Shikimori](https://shikimori.one), and [Anime News Network](https://www.animenewsnetwork.com). Koma is non-commercial and hosts metadata only — no chapters or scans.
