@@ -401,7 +401,7 @@ const MOCK_DEV_UPDATES: DevUpdate[] = [
     created_at: new Date(Date.now() - 1000 * 60 * 60 * 6).toISOString(),
   },
 ];
-type FaqCategoryId = 'all' | 'search' | 'filters' | 'safety' | 'reading';
+type FaqCategoryId = 'all' | 'search' | 'filters' | 'safety' | 'community';
 
 interface FaqItem {
   id: string;
@@ -412,96 +412,89 @@ interface FaqItem {
 
 const FAQ_CATEGORIES: { id: FaqCategoryId; label: string }[] = [
   { id: 'all', label: 'All topics' },
-  { id: 'search', label: 'Search & AI' },
-  { id: 'filters', label: 'Filters & Formats' },
-  { id: 'safety', label: 'Safety & 18+' },
-  { id: 'reading', label: 'Reading & Feedback' },
+  { id: 'search', label: 'How Search Works' },
+  { id: 'filters', label: 'Filters & Catalog' },
+  { id: 'safety', label: 'Safety & Privacy' },
+  { id: 'community', label: 'Community & Reading' },
 ];
 
 const FAQ_ITEMS: FaqItem[] = [
   {
-    id: 'how-search-works',
+    id: 'no-hallucinations',
     category: 'search',
-    question: 'How does Koma understand free-text requests?',
+    question: 'Does the AI invent fake titles or make up recommendations?',
     answer:
-      'When you submit a prompt, the backend extracts structured tropes ("must" tags, "boosts", and keywords) and matches them against our manga, manhwa, and manhua catalog. The chips above your results show exactly how your request was interpreted.',
+      'Never. The AI never names a series—it only translates your sentence into allowed trope tags, exclusions, and keywords. Every recommendation is queried and ranked directly from real indexed works in our MangaBaka-backed catalog.',
+  },
+  {
+    id: 'prompt-tips',
+    category: 'search',
+    question: 'How do I get the best matches from a search?',
+    answer:
+      'Describe concrete tropes, character dynamics, or settings—like "betrayed regressor building an empire" or "smart female lead, slow burn romance, no harem". You can exclude tropes with "no overpowered", "no BL", or "no weak leads", and pair up to 3 favorites in "+ I liked..." to anchor the vibe.',
   },
   {
     id: 'seed-titles',
     category: 'search',
-    question: 'What does the "I liked..." option do?',
+    question: 'How does "+ I liked..." work when I add titles?',
     answer:
-      'You can add up to 3 titles you already enjoyed to anchor the recommendation tone, pacing, and tropes. If a title is not found in the catalog, Koma lets you know in a banner and continues ranking with the rest of your prompt.',
-  },
-  {
-    id: 'result-count',
-    category: 'search',
-    question: 'How many titles does Koma return per search?',
-    answer:
-      'Each search or filter update returns up to 13 curated recommendations ranked for relevance and community score so you can scan strong matches without getting overwhelmed.',
+      'Adding 1 to 3 series you enjoyed pulls their strongest defining tropes into your search (works with English, romanized, or alternate names) and excludes those exact titles from your results so you always get fresh picks.',
   },
   {
     id: 'degraded-mode',
     category: 'search',
-    question: 'What happens if AI semantic matching is temporarily busy?',
+    question: 'What does "Results are keyword-based right now" mean?',
     answer:
-      'If the language-model router hits rate limits or upstream errors, Koma automatically falls back to keyword-based matching and displays a status notice so you still get relevant titles.',
+      'If the AI parser hits its daily cap or upstream rate limits, Koma automatically switches to deterministic keyword and constraint matching so search never goes down.',
+  },
+  {
+    id: 'catalog-freshness',
+    category: 'filters',
+    question: 'Where does Koma get its titles, and how often is it updated?',
+    answer:
+      'All 180,000+ manga, manhwa, and manhua records come from MangaBaka’s open community dump (cross-referencing AniList, MyAnimeList, MangaUpdates, Kitsu, Anime-Planet, and Shikimori). The catalog automatically rebuilds from the latest dump every 3 weeks.',
   },
   {
     id: 'instant-refilter',
     category: 'filters',
-    question: 'Why are filter changes faster than the first search?',
+    question: 'Why are filter toggles so fast after my first search?',
     answer:
-      'Your initial search stores an intent ID on the backend. Switching between Manhwa, Manga, Manhua, Format, Official English, or content toggles calls the lightweight /refilter endpoint directly against the database without re-running AI.',
-  },
-  {
-    id: 'origin-types',
-    category: 'filters',
-    question: 'What is the difference between Manga, Manhwa, and Manhua?',
-    answer:
-      'Manga comes from Japan (traditionally black-and-white page layouts), Manhwa comes from South Korea (often full-color vertical webtoons), and Manhua comes from China, Taiwan, or Hong Kong (commonly full-color long-strip comics).',
-  },
-  {
-    id: 'format-options',
-    category: 'filters',
-    question: 'What do the Format filter options mean?',
-    answer:
-      'You can narrow results to One-shot (single self-contained stories), Short series (compact multi-chapter runs), or Full series (longer ongoing or completed runs), or keep Any format selected.',
+      'Once Koma understands your prompt, switching between Manga, Manhwa, Manhua, Format (One-shot / Short / Series), Official English, or content toggles re-queries the database directly without spending another AI call.',
   },
   {
     id: 'official-english',
     category: 'filters',
-    question: 'What does "Official English only" mean?',
+    question: 'What counts as "Official English only"?',
     answer:
-      'Enabling this filter limits results to catalog entries marked as having an officially readable licensed English release.',
+      'Turning this on narrows results to series with a licensed English publisher or official English web platform release recorded in the dataset—handy when you want to avoid dropped fan translations.',
   },
   {
-    id: 'mature-content',
+    id: 'safety-and-18-plus',
     category: 'safety',
-    question: 'How is 18+ and suggestive content handled?',
+    question: 'What does "18+ content" include (and what is blocked)?',
     answer:
-      'Adult (18+) and suggestive content are off by default. Turning on 18+ content requires confirming you are 18 or older (remembered in browser localStorage), and covers on suggestive or 18+ cards stay blurred behind a "Tap to reveal" overlay until you choose to view them.',
+      'Safe titles are shown by default. Suggestive and 18+ (erotica) titles are strictly opt-in behind blurred covers, and explicit pornographic works are never indexed in Koma at all.',
   },
   {
-    id: 'disable-mature',
+    id: 'privacy-no-login',
     category: 'safety',
-    question: 'Can I turn off suggestive or 18+ filters at any time?',
+    question: 'Why is there no login, and what data does Koma store?',
     answer:
-      'Yes. Switching off "Include suggestive" or "18+ content" in the filter bar immediately re-filters your active recommendations and removes those titles from view.',
+      'Koma has zero accounts, emails, or tracking profiles. Your 18+ confirmation and random reader alias stay locally in your browser, and public Community messages only store the generated alias, flair, text, and optional GIF.',
   },
   {
-    id: 'click-to-read',
-    category: 'reading',
-    question: 'What happens when I click a recommendation card or title?',
+    id: 'community-and-updates',
+    category: 'community',
+    question: 'How do the top-right Chat, GIFs, and Bell Updates work?',
     answer:
-      'Clicking any unblurred card (or its title) opens a Google search in a new tab with the series title and "read" attached so you can quickly locate where to read it.',
+      'Click the chat icon in the top bar to open General chat—everyone gets a random reader alias and flair (like Murim Cultivator or Romanticist) with a Reroll button, message replies, and Tenor/GIPHY GIFs. The Bell icon shows creator changelog notes shipped from your feedback.',
   },
   {
-    id: 'feedback-controls',
-    category: 'reading',
-    question: 'How do thumbs up, thumbs down, and comments work?',
+    id: 'read-chapters',
+    category: 'community',
+    question: 'Can I read manga chapters directly on Koma?',
     answer:
-      'You can cast one thumbs up or thumbs down vote per card in a session—and optionally attach a one-line comment—which is sent to the /feedback endpoint to record match quality.',
+      'No—Koma is strictly a non-commercial discovery guide (metadata only, CC BY-NC-SA 4.0). Clicking any series opens a quick web search so you can find the official publisher or reading platform.',
   },
 ];
 
@@ -4107,6 +4100,15 @@ const Footer: React.FC<FooterProps> = ({ page, onNavigate }) => (
             <span aria-hidden="true">·</span>
           </>
         )}
+        <a
+          href="https://github.com/Chai4156/Koma_recommender"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="font-semibold text-[var(--ink)] hover:text-[var(--accent)] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] rounded"
+        >
+          GitHub
+        </a>
+        <span aria-hidden="true">·</span>
         <span>Adult (18+) content is strictly opt-in.</span>
         {IS_MOCK_MODE && (
           <span className="rounded-md border border-[var(--border)] bg-[var(--bg-subtle)] px-2 py-0.5 font-mono text-[10px] text-[var(--ink-subtle)]">
