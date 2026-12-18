@@ -151,6 +151,47 @@ export interface GifSearchResponse {
 
 export type LoungeTab = 'general' | 'updates';
 
+export type RequestCategory = 'Feature' | 'Bug' | 'Rec Quality';
+export type RequestStatus = 'Open' | 'Planned' | 'In Progress' | 'Shipped';
+export type RequestSort = 'top' | 'new';
+
+export interface FeatureRequestItem {
+  id: string;
+  title: string;
+  category: RequestCategory | string;
+  description: string;
+  status: RequestStatus | string;
+  upvotes_count: number;
+  author_name: string;
+  flair: string;
+  context_prompt?: string | null;
+  context_intent_id?: string | null;
+  created_at: string;
+  voted?: boolean;
+}
+
+export interface CreateFeatureRequestPayload {
+  title: string;
+  category: RequestCategory;
+  description: string;
+  author_name: string;
+  flair: string;
+  voter_id?: string;
+  context_prompt?: string | null;
+  context_intent_id?: string | null;
+}
+
+export interface FeatureRequestsListResponse {
+  requests: FeatureRequestItem[];
+  total: number;
+}
+
+export interface ToggleVoteResponse {
+  id: string;
+  upvotes_count: number;
+  voted: boolean;
+}
+
 export interface ApiErrorPayload {
   error: {
     code: string;
@@ -216,7 +257,46 @@ const HERO_POSTER_WALL: string[] = [
   '/posters/10_crown_princess_scandal.jpg',
 ];
 
-type AppPage = 'home' | 'community' | 'faqs';
+type AppPage = 'home' | 'requests' | 'community' | 'faqs';
+
+const VOTER_ID_KEY = 'koma_voter_id_v1';
+const VOTED_REQUESTS_KEY = 'koma_voted_requests_v1';
+
+function getOrCreateVoterId(): string {
+  try {
+    const existing = window.localStorage.getItem(VOTER_ID_KEY);
+    if (existing && existing.length >= 8) return existing;
+    const generated =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `v-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    window.localStorage.setItem(VOTER_ID_KEY, generated);
+    return generated;
+  } catch {
+    return `v-mem-${Math.random().toString(36).slice(2, 12)}`;
+  }
+}
+
+function loadVotedRequestIds(): Set<string> {
+  try {
+    const raw = window.localStorage.getItem(VOTED_REQUESTS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return new Set(parsed.map(String));
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return new Set();
+}
+
+function saveVotedRequestIds(ids: Set<string>): void {
+  try {
+    window.localStorage.setItem(VOTED_REQUESTS_KEY, JSON.stringify(Array.from(ids)));
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 const COMMUNITY_PERSONA_KEY = 'koma_community_persona_v1';
 
@@ -399,6 +479,34 @@ const MOCK_DEV_UPDATES: DevUpdate[] = [
     title: 'Community chat, GIFs & creator changelog',
     body: 'Added the top-right chat & updates panel so everyone can chat with random reader flairs, reply to each other, drop Tenor/GIPHY GIFs, and see updates I ship from your feedback.',
     created_at: new Date(Date.now() - 1000 * 60 * 60 * 6).toISOString(),
+  },
+];
+
+const MOCK_FEATURE_REQUESTS: FeatureRequestItem[] = [
+  {
+    id: 'mock-req-1',
+    title: 'Filter out harem / reverse-harem with a 1-click toggle',
+    category: 'Feature',
+    description: 'Typing "no harem" works well, would love a quick toggle pill right next to Official English.',
+    status: 'Planned',
+    upvotes_count: 14,
+    author_name: 'JadeScholar-42',
+    flair: 'Murim Cultivator',
+    created_at: new Date(Date.now() - 1000 * 60 * 60 * 24 * 2).toISOString(),
+    voted: false,
+  },
+  {
+    id: 'mock-req-2',
+    title: 'Improve results for "no overpowered MC, valid power scaling"',
+    category: 'Rec Quality',
+    description: 'Previous search leaned too much on the word scaling; prioritizing hard-working & tactical leads helps.',
+    status: 'Shipped',
+    upvotes_count: 9,
+    author_name: 'LanternScribe-19',
+    flair: 'Tower Climber',
+    context_prompt: 'no weak leads in the story and no overpowered characters with valid power scaling',
+    created_at: new Date(Date.now() - 1000 * 60 * 60 * 24 * 4).toISOString(),
+    voted: false,
   },
 ];
 type FaqCategoryId = 'all' | 'search' | 'filters' | 'safety' | 'community';
@@ -1128,6 +1236,117 @@ export async function apiSearchGifs(
   return { enabled: false, provider: null, results: [] };
 }
 
+let mockRequestsStore: FeatureRequestItem[] = [...MOCK_FEATURE_REQUESTS];
+
+export async function apiGetRequests(
+  sort: RequestSort = 'top',
+  voterId?: string,
+  signal?: AbortSignal
+): Promise<FeatureRequestsListResponse> {
+  if (!IS_MOCK_MODE) {
+    const qs = new URLSearchParams({ sort, limit: '50' });
+    if (voterId) qs.set('voter_id', voterId);
+    return getJson<FeatureRequestsListResponse>(`/requests?${qs.toString()}`, signal);
+  }
+  await waitWithAbort(150, signal);
+  const items = [...mockRequestsStore].sort((a, b) =>
+    sort === 'new'
+      ? Date.parse(b.created_at) - Date.parse(a.created_at)
+      : b.upvotes_count - a.upvotes_count || Date.parse(b.created_at) - Date.parse(a.created_at)
+  );
+  return { requests: items, total: items.length };
+}
+
+export async function apiPostRequest(
+  req: CreateFeatureRequestPayload,
+  signal?: AbortSignal
+): Promise<FeatureRequestItem> {
+  if (!IS_MOCK_MODE) {
+    return postJson<CreateFeatureRequestPayload, FeatureRequestItem>('/requests', req, signal);
+  }
+  await waitWithAbort(200, signal);
+  const created: FeatureRequestItem = {
+    id: `mock-req-${Date.now().toString(36)}`,
+    title: req.title,
+    category: req.category,
+    description: req.description,
+    status: 'Open',
+    upvotes_count: req.voter_id ? 1 : 0,
+    author_name: req.author_name,
+    flair: req.flair,
+    context_prompt: req.context_prompt ?? null,
+    context_intent_id: req.context_intent_id ?? null,
+    created_at: new Date().toISOString(),
+    voted: Boolean(req.voter_id),
+  };
+  mockRequestsStore = [created, ...mockRequestsStore];
+  return created;
+}
+
+export async function apiToggleRequestVote(
+  requestId: string,
+  voterId: string
+): Promise<ToggleVoteResponse> {
+  if (!IS_MOCK_MODE) {
+    return postJson<{ voter_id: string }, ToggleVoteResponse>(
+      `/requests/${encodeURIComponent(requestId)}/vote`,
+      { voter_id: voterId }
+    );
+  }
+  await waitWithAbort(100);
+  const idx = mockRequestsStore.findIndex((r) => r.id === requestId);
+  if (idx < 0) {
+    throw new ApiClientError('Request entry not found.', 404, 'REQUEST_NOT_FOUND', 'server');
+  }
+  const cur = mockRequestsStore[idx];
+  const nextVoted = !cur.voted;
+  const nextCount = Math.max(0, cur.upvotes_count + (nextVoted ? 1 : -1));
+  mockRequestsStore[idx] = { ...cur, voted: nextVoted, upvotes_count: nextCount };
+  return { id: requestId, upvotes_count: nextCount, voted: nextVoted };
+}
+
+export async function apiUpdateRequestStatus(
+  requestId: string,
+  status: RequestStatus,
+  adminKey: string
+): Promise<FeatureRequestItem> {
+  if (!IS_MOCK_MODE) {
+    return requestJson<FeatureRequestItem>(
+      `/requests/${encodeURIComponent(requestId)}/status`,
+      {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Admin-Key': adminKey,
+        },
+        body: JSON.stringify({ status }),
+      }
+    );
+  }
+  await waitWithAbort(120);
+  const idx = mockRequestsStore.findIndex((r) => r.id === requestId);
+  if (idx < 0) {
+    throw new ApiClientError('Request entry not found.', 404, 'REQUEST_NOT_FOUND', 'server');
+  }
+  mockRequestsStore[idx] = { ...mockRequestsStore[idx], status };
+  return mockRequestsStore[idx];
+}
+
+export async function apiDeleteRequest(
+  requestId: string,
+  adminKey: string
+): Promise<{ ok: boolean }> {
+  if (!IS_MOCK_MODE) {
+    return requestJson<{ ok: boolean }>(`/requests/${encodeURIComponent(requestId)}`, {
+      method: 'DELETE',
+      headers: { 'X-Admin-Key': adminKey },
+    });
+  }
+  await waitWithAbort(120);
+  mockRequestsStore = mockRequestsStore.filter((r) => r.id !== requestId);
+  return { ok: true };
+}
+
 // ============================================================================
 // 4. ENDPOINT HOOKS — ONE HOOK PER ENDPOINT (maps to src/hooks/*.ts)
 // ============================================================================
@@ -1427,6 +1646,180 @@ function useDevUpdates() {
     reload: () => loadUpdates(),
     postUpdate,
     removeUpdate,
+  };
+}
+
+function useFeatureRequests() {
+  const [voterId] = useState<string>(() => getOrCreateVoterId());
+  const [votedIds, setVotedIds] = useState<Set<string>>(() => loadVotedRequestIds());
+  const [sort, setSort] = useState<RequestSort>('top');
+  const [requests, setRequests] = useState<FeatureRequestItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [votingIds, setVotingIds] = useState<Record<string, boolean>>({});
+  const [error, setError] = useState<ApiClientError | null>(null);
+
+  const loadRequests = useCallback(
+    async (targetSort: RequestSort = sort, signal?: AbortSignal) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const data = await apiGetRequests(targetSort, voterId, signal);
+        if (!signal?.aborted) {
+          setRequests(data.requests);
+          // Sync local voted set with server-reported votes when available
+          const serverVoted = data.requests.filter((r) => r.voted).map((r) => r.id);
+          if (serverVoted.length > 0) {
+            setVotedIds((prev) => {
+              const next = new Set(prev);
+              serverVoted.forEach((id) => next.add(id));
+              saveVotedRequestIds(next);
+              return next;
+            });
+          }
+          setLoading(false);
+        }
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        const apiErr =
+          err instanceof ApiClientError
+            ? err
+            : new ApiClientError('Could not load feedback board right now.', 0, 'UNKNOWN', 'server');
+        setError(apiErr);
+        setLoading(false);
+      }
+    },
+    [sort, voterId]
+  );
+
+  useEffect(() => {
+    const controller = new AbortController();
+    loadRequests(sort, controller.signal);
+    return () => controller.abort();
+  }, [sort, loadRequests]);
+
+  const submitRequest = useCallback(
+    async (
+      payload: Omit<CreateFeatureRequestPayload, 'voter_id'>
+    ): Promise<boolean> => {
+      setSubmitting(true);
+      setError(null);
+      try {
+        const created = await apiPostRequest({ ...payload, voter_id: voterId });
+        setRequests((prev) => [created, ...prev]);
+        setVotedIds((prev) => {
+          const next = new Set(prev);
+          next.add(created.id);
+          saveVotedRequestIds(next);
+          return next;
+        });
+        setSubmitting(false);
+        return true;
+      } catch (err) {
+        const apiErr =
+          err instanceof ApiClientError
+            ? err
+            : new ApiClientError('Failed to submit feedback.', 0, 'UNKNOWN', 'server');
+        setError(apiErr);
+        setSubmitting(false);
+        return false;
+      }
+    },
+    [voterId]
+  );
+
+  const toggleVote = useCallback(
+    async (requestId: string) => {
+      if (votingIds[requestId]) return;
+      setVotingIds((prev) => ({ ...prev, [requestId]: true }));
+      setError(null);
+
+      try {
+        const res = await apiToggleRequestVote(requestId, voterId);
+        setRequests((prev) =>
+          prev.map((item) =>
+            item.id === requestId
+              ? { ...item, upvotes_count: res.upvotes_count, voted: res.voted }
+              : item
+          )
+        );
+        setVotedIds((prev) => {
+          const next = new Set(prev);
+          if (res.voted) next.add(requestId);
+          else next.delete(requestId);
+          saveVotedRequestIds(next);
+          return next;
+        });
+      } catch (err) {
+        const apiErr =
+          err instanceof ApiClientError
+            ? err
+            : new ApiClientError('Could not update vote.', 0, 'UNKNOWN', 'server');
+        setError(apiErr);
+      } finally {
+        setVotingIds((prev) => {
+          const next = { ...prev };
+          delete next[requestId];
+          return next;
+        });
+      }
+    },
+    [voterId, votingIds]
+  );
+
+  const updateStatus = useCallback(
+    async (requestId: string, status: RequestStatus, adminKey: string): Promise<boolean> => {
+      setError(null);
+      try {
+        const updated = await apiUpdateRequestStatus(requestId, status, adminKey);
+        setRequests((prev) =>
+          prev.map((item) =>
+            item.id === requestId ? { ...item, status: updated.status } : item
+          )
+        );
+        return true;
+      } catch (err) {
+        const apiErr =
+          err instanceof ApiClientError
+            ? err
+            : new ApiClientError('Failed to update status.', 0, 'UNKNOWN', 'server');
+        setError(apiErr);
+        return false;
+      }
+    },
+    []
+  );
+
+  const removeRequest = useCallback(async (requestId: string, adminKey: string): Promise<boolean> => {
+    setError(null);
+    try {
+      await apiDeleteRequest(requestId, adminKey);
+      setRequests((prev) => prev.filter((item) => item.id !== requestId));
+      return true;
+    } catch (err) {
+      const apiErr =
+        err instanceof ApiClientError
+          ? err
+          : new ApiClientError('Failed to delete request.', 0, 'UNKNOWN', 'server');
+      setError(apiErr);
+      return false;
+    }
+  }, []);
+
+  return {
+    requests,
+    votedIds,
+    sort,
+    setSort,
+    loading,
+    submitting,
+    votingIds,
+    error,
+    reload: () => loadRequests(sort),
+    submitRequest,
+    toggleVote,
+    updateStatus,
+    removeRequest,
   };
 }
 
@@ -2601,6 +2994,13 @@ const EmptyState: React.FC<{ hasActiveFilters: boolean; onResetFilters: () => vo
 function resolvePageFromLocation(): AppPage {
   if (typeof window === 'undefined') return 'home';
   const normalizedPath = window.location.pathname.replace(/\/+$/, '') || '/';
+  if (
+    normalizedPath === '/requests' ||
+    normalizedPath === '/feedback' ||
+    window.location.hash === '#requests'
+  ) {
+    return 'requests';
+  }
   if (normalizedPath === '/community' || window.location.hash === '#community') {
     return 'community';
   }
@@ -2668,6 +3068,7 @@ const TopNav: React.FC<TopNavProps> = ({
 }) => {
   const navLinks: { id: AppPage; href: string; label: string }[] = [
     { id: 'home', href: '/', label: 'Discover' },
+    { id: 'requests', href: '/requests', label: 'Requests' },
     { id: 'faqs', href: '/faqs', label: 'FAQs' },
   ];
 
@@ -4047,6 +4448,502 @@ const CommunityPage: React.FC<CommunityPageProps> = ({
 };
 
 // ============================================================================
+// 12E. DEDICATED PAGE: FEEDBACK & FEATURE REQUESTS BOARD (/requests)
+// ============================================================================
+
+const REQUEST_STATUS_STYLES: Record<string, string> = {
+  Open: 'border-slate-500/35 bg-slate-500/10 text-slate-700 dark:text-slate-300',
+  Planned: 'border-indigo-500/35 bg-indigo-500/15 text-indigo-700 dark:text-indigo-300',
+  'In Progress': 'border-amber-500/35 bg-amber-500/15 text-amber-700 dark:text-amber-300',
+  Shipped: 'border-emerald-500/35 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300',
+};
+
+const REQUEST_CATEGORY_STYLES: Record<string, string> = {
+  Feature: 'border-violet-500/35 bg-violet-500/12 text-violet-700 dark:text-violet-300',
+  Bug: 'border-rose-500/35 bg-rose-500/12 text-rose-700 dark:text-rose-300',
+  'Rec Quality': 'border-cyan-500/35 bg-cyan-500/12 text-cyan-700 dark:text-cyan-300',
+};
+
+interface RequestsPageProps extends LoungeNavProps {
+  onNavigate: (target: AppPage) => void;
+  theme: 'light' | 'dark';
+  onToggleTheme: () => void;
+  persona: CommunityPersona;
+  onRerollPersona: () => void;
+  requestsState: ReturnType<typeof useFeatureRequests>;
+  lastQueryText: string;
+  lastIntentId: string | null;
+}
+
+const RequestsPage: React.FC<RequestsPageProps> = ({
+  onNavigate,
+  theme,
+  onToggleTheme,
+  loungeOpen,
+  loungeTab,
+  hasUnreadUpdates,
+  onToggleLounge,
+  persona,
+  onRerollPersona,
+  requestsState,
+  lastQueryText,
+  lastIntentId,
+}) => {
+  const [title, setTitle] = useState('');
+  const [category, setCategory] = useState<RequestCategory>('Feature');
+  const [description, setDescription] = useState('');
+  const [attachContext, setAttachContext] = useState(true);
+  const [justSubmitted, setJustSubmitted] = useState(false);
+
+  const [categoryFilter, setCategoryFilter] = useState<'All' | RequestCategory>('All');
+  const [statusFilter, setStatusFilter] = useState<'All' | RequestStatus>('All');
+
+  const [adminOpen, setAdminOpen] = useState(false);
+  const [adminKey, setAdminKey] = useState('');
+
+  const {
+    requests,
+    votedIds,
+    sort,
+    setSort,
+    loading,
+    submitting,
+    votingIds,
+    error,
+    reload,
+    submitRequest,
+    toggleVote,
+    updateStatus,
+    removeRequest,
+  } = requestsState;
+
+  const hasContext = Boolean(lastQueryText.trim() || lastIntentId);
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (title.trim().length < 3 || submitting) return;
+    const includeCtx = hasContext && attachContext && category !== 'Feature';
+    const ok = await submitRequest({
+      title: title.trim(),
+      category,
+      description: description.trim(),
+      author_name: persona.author_name,
+      flair: persona.flair,
+      context_prompt: includeCtx && lastQueryText.trim() ? lastQueryText.trim().slice(0, 200) : null,
+      context_intent_id: includeCtx ? lastIntentId : null,
+    });
+    if (ok) {
+      setTitle('');
+      setDescription('');
+      setJustSubmitted(true);
+      window.setTimeout(() => setJustSubmitted(false), 2600);
+    }
+  };
+
+  const visibleRequests = requests.filter((item) => {
+    if (categoryFilter !== 'All' && item.category !== categoryFilter) return false;
+    if (statusFilter !== 'All' && item.status !== statusFilter) return false;
+    return true;
+  });
+
+  return (
+    <>
+      <header className="relative overflow-hidden border-b border-[var(--border)] bg-[var(--bg-subtle)]/70 pb-10 sm:pb-12">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0"
+          style={{
+            background:
+              theme === 'dark'
+                ? 'radial-gradient(ellipse 65% 80% at 50% 0%, rgba(99, 102, 241, 0.16) 0%, rgba(10, 11, 15, 0) 75%)'
+                : 'radial-gradient(ellipse 65% 80% at 50% 0%, rgba(79, 70, 229, 0.1) 0%, rgba(248, 247, 244, 0) 75%)',
+          }}
+        />
+        <TopNav
+          page="requests"
+          onNavigate={onNavigate}
+          theme={theme}
+          onToggleTheme={onToggleTheme}
+          loungeOpen={loungeOpen}
+          loungeTab={loungeTab}
+          hasUnreadUpdates={hasUnreadUpdates}
+          onToggleLounge={onToggleLounge}
+        />
+
+        <div className="relative z-10 mx-auto w-full max-w-4xl px-4 sm:px-6 pt-2 sm:pt-4">
+          <NavAnchor
+            href="/"
+            onNavigate={() => onNavigate('home')}
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--accent)] hover:opacity-85 transition-opacity focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] rounded"
+          >
+            <IconArrowLeft className="w-3.5 h-3.5" />
+            <span>Back to recommender</span>
+          </NavAnchor>
+
+          <p className="mt-4 font-mono text-[11px] font-semibold uppercase tracking-widest text-[var(--accent)]">
+            Roadmap &amp; Feedback
+          </p>
+          <h1 className="mt-1.5 text-3xl sm:text-4xl font-extrabold tracking-tight text-[var(--ink)]">
+            Feature Requests &amp; Bug Reports
+          </h1>
+          <p className="mt-2.5 text-sm sm:text-base text-[var(--ink-muted)] max-w-2xl">
+            Upvote ideas you want next or report blind spots in recommendations. Top-voted items move to Planned and Shipped.
+          </p>
+        </div>
+      </header>
+
+      <main className="mx-auto w-full max-w-4xl flex-1 px-4 sm:px-6 py-8 sm:py-10 space-y-8">
+        {/* Submission Card */}
+        <section
+          aria-label="Submit feedback or feature request"
+          className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6 shadow-sm"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[var(--border)]">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-medium text-[var(--ink-subtle)]">Submitting as</span>
+              <span className="font-mono text-xs sm:text-sm font-semibold text-[var(--ink)]">
+                {persona.author_name}
+              </span>
+              <span
+                className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${getFlairBadgeClass(
+                  persona.flair
+                )}`}
+              >
+                {persona.flair}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={onRerollPersona}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] px-3 py-1.5 text-xs font-semibold text-[var(--ink)] hover:border-[var(--accent)] hover:text-[var(--accent)] transition-colors"
+            >
+              <IconRefresh className="w-3.5 h-3.5" />
+              <span>Reroll flair</span>
+            </button>
+          </div>
+
+          <form onSubmit={handleSubmit} className="mt-4 space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-[1fr_160px] gap-2.5">
+              <input
+                type="text"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                maxLength={90}
+                placeholder="Short title (e.g. Add a 'no harem' quick toggle)"
+                aria-label="Request title"
+                className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3.5 py-2.5 text-sm text-[var(--ink)] placeholder:text-[var(--ink-subtle)] focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/25"
+              />
+              <select
+                value={category}
+                onChange={(e) => setCategory(e.target.value as RequestCategory)}
+                aria-label="Request category"
+                className="rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-xs sm:text-sm font-semibold text-[var(--ink)] focus:border-[var(--accent)] focus:outline-none"
+              >
+                <option value="Feature">Feature</option>
+                <option value="Bug">Bug</option>
+                <option value="Rec Quality">Rec Quality</option>
+              </select>
+            </div>
+
+            <textarea
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              rows={2}
+              maxLength={500}
+              placeholder="Optional details (no links please — describe what happened or what you'd like to see)…"
+              aria-label="Request details"
+              className="w-full resize-y rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3.5 py-2.5 text-sm text-[var(--ink)] placeholder:text-[var(--ink-subtle)] focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/25"
+            />
+
+            {hasContext && category !== 'Feature' && (
+              <label className="flex items-start gap-2 rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)]/60 px-3 py-2 text-xs text-[var(--ink-muted)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={attachContext}
+                  onChange={(e) => setAttachContext(e.target.checked)}
+                  className="mt-0.5 rounded border-[var(--border)] text-[var(--accent)] focus:ring-[var(--accent)]"
+                />
+                <span>
+                  Attach my last search prompt so this issue is reproducible
+                  {lastQueryText.trim() ? (
+                    <span className="ml-1 font-mono text-[11px] text-[var(--ink)]">
+                      (&ldquo;{lastQueryText.trim().slice(0, 60)}
+                      {lastQueryText.trim().length > 60 ? '…' : ''}&rdquo;)
+                    </span>
+                  ) : null}
+                </span>
+              </label>
+            )}
+
+            {error && (
+              <div
+                role="alert"
+                className="flex items-center gap-2 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-2 text-xs text-rose-700 dark:text-rose-200"
+              >
+                <IconAlert className="w-4 h-4 shrink-0" />
+                <span>{error.message}</span>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="text-[11px] text-[var(--ink-subtle)]">
+                Zero login required · {description.length}/500
+              </p>
+
+              <div className="flex items-center gap-3">
+                {justSubmitted && (
+                  <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+                    <IconCheck className="w-3.5 h-3.5" />
+                    Submitted!
+                  </span>
+                )}
+                <button
+                  type="submit"
+                  disabled={title.trim().length < 3 || submitting}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2 text-xs font-semibold text-white shadow-sm hover:opacity-95 disabled:opacity-45 disabled:cursor-not-allowed transition-opacity"
+                >
+                  <IconSend className="w-3.5 h-3.5" />
+                  <span>{submitting ? 'Submitting…' : 'Submit request'}</span>
+                </button>
+              </div>
+            </div>
+          </form>
+        </section>
+
+        {/* Filter & Sort Controls */}
+        <section aria-label="Filter and sort requests" className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(['All', 'Feature', 'Bug', 'Rec Quality'] as const).map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setCategoryFilter(cat)}
+                  className={`rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${
+                    categoryFilter === cat
+                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                      : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                  }`}
+                >
+                  {cat}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <select
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value as 'All' | RequestStatus)}
+                aria-label="Filter by status"
+                className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-xs font-semibold text-[var(--ink)]"
+              >
+                <option value="All">All statuses</option>
+                <option value="Open">Open</option>
+                <option value="Planned">Planned</option>
+                <option value="In Progress">In Progress</option>
+                <option value="Shipped">Shipped</option>
+              </select>
+
+              <div className="flex items-center gap-0.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-0.5">
+                {(['top', 'new'] as const).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => setSort(mode)}
+                    className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
+                      sort === mode
+                        ? 'bg-[var(--accent)] text-white'
+                        : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                    }`}
+                  >
+                    {mode === 'top' ? 'Top' : 'New'}
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                onClick={reload}
+                disabled={loading}
+                aria-label="Refresh requests"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)] hover:text-[var(--accent)] disabled:opacity-50"
+              >
+                <IconRefresh className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          {/* Ranked Requests List */}
+          {loading ? (
+            <div className="space-y-3">
+              {[0, 1, 2].map((i) => (
+                <div
+                  key={i}
+                  className="h-24 animate-pulse rounded-2xl border border-[var(--border)] bg-[var(--surface)]"
+                />
+              ))}
+            </div>
+          ) : visibleRequests.length > 0 ? (
+            <div className="space-y-3">
+              {visibleRequests.map((item) => {
+                const hasVoted = Boolean(item.voted || votedIds.has(item.id));
+                const isVoting = Boolean(votingIds[item.id]);
+                return (
+                  <article
+                    key={item.id}
+                    className="flex items-start gap-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-5"
+                  >
+                    {/* Left Upvote Button (Product Hunt / Reddit style) */}
+                    <button
+                      type="button"
+                      onClick={() => toggleVote(item.id)}
+                      disabled={isVoting}
+                      aria-pressed={hasVoted}
+                      aria-label={`Upvote ${item.title}`}
+                      className={`flex min-w-[54px] flex-col items-center justify-center rounded-xl border px-2.5 py-2 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
+                        hasVoted
+                          ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                          : 'border-[var(--border)] bg-[var(--bg-subtle)]/70 text-[var(--ink-muted)] hover:border-[var(--accent)] hover:text-[var(--ink)]'
+                      }`}
+                    >
+                      <span className="text-xs leading-none">▲</span>
+                      <span className="mt-1 font-mono text-xs font-bold tabular-nums">
+                        {item.upvotes_count}
+                      </span>
+                    </button>
+
+                    {/* Content */}
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                              REQUEST_CATEGORY_STYLES[item.category] ??
+                              REQUEST_CATEGORY_STYLES.Feature
+                            }`}
+                          >
+                            {item.category}
+                          </span>
+                          <span
+                            className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                              REQUEST_STATUS_STYLES[item.status] ??
+                              REQUEST_STATUS_STYLES.Open
+                            }`}
+                          >
+                            {item.status}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          <time
+                            dateTime={item.created_at}
+                            className="text-[11px] text-[var(--ink-subtle)]"
+                          >
+                            {formatCommentTime(item.created_at)}
+                          </time>
+                          {adminOpen && adminKey.trim() && (
+                            <>
+                              <select
+                                value={item.status}
+                                onChange={(e) =>
+                                  updateStatus(
+                                    item.id,
+                                    e.target.value as RequestStatus,
+                                    adminKey.trim()
+                                  )
+                                }
+                                aria-label={`Change status for ${item.title}`}
+                                className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--ink)]"
+                              >
+                                <option value="Open">Open</option>
+                                <option value="Planned">Planned</option>
+                                <option value="In Progress">In Progress</option>
+                                <option value="Shipped">Shipped</option>
+                              </select>
+                              <button
+                                type="button"
+                                onClick={() => removeRequest(item.id, adminKey.trim())}
+                                aria-label={`Delete ${item.title}`}
+                                className="rounded p-1 text-[var(--ink-subtle)] hover:text-rose-500"
+                              >
+                                <IconTrash className="w-3.5 h-3.5" />
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+
+                      <h2 className="text-sm sm:text-base font-bold text-[var(--ink)]">
+                        {item.title}
+                      </h2>
+
+                      {item.description && (
+                        <p className="whitespace-pre-line text-xs sm:text-sm leading-relaxed text-[var(--ink-muted)]">
+                          {item.description}
+                        </p>
+                      )}
+
+                      {item.context_prompt && (
+                        <p className="inline-block rounded-lg border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 py-1 font-mono text-[11px] text-[var(--ink-muted)]">
+                          Query: &ldquo;{item.context_prompt}&rdquo;
+                        </p>
+                      )}
+
+                      <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[11px] text-[var(--ink-subtle)]">
+                        <span className="font-mono font-semibold text-[var(--ink-muted)]">
+                          {item.author_name}
+                        </span>
+                        <span
+                          className={`inline-flex items-center rounded-full border px-2 py-0 text-[10px] font-semibold ${getFlairBadgeClass(
+                            item.flair
+                          )}`}
+                        >
+                          {item.flair}
+                        </span>
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="rounded-2xl border border-dashed border-[var(--border)] bg-[var(--surface)] px-6 py-12 text-center">
+              <p className="text-base font-semibold text-[var(--ink)]">No requests match this filter</p>
+              <p className="mt-1.5 text-sm text-[var(--ink-muted)]">
+                Submit a feature idea or switch filters to browse all feedback.
+              </p>
+            </div>
+          )}
+
+          {/* Discreet Creator Admin Toggle */}
+          <div className="pt-2 flex flex-wrap items-center justify-between gap-3">
+            <button
+              type="button"
+              onClick={() => setAdminOpen((v) => !v)}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--ink-subtle)] hover:text-[var(--ink)] transition-colors"
+            >
+              <IconLock className="w-3.5 h-3.5" />
+              <span>{adminOpen ? 'Hide creator controls' : 'Creator status controls'}</span>
+            </button>
+
+            {adminOpen && (
+              <input
+                type="password"
+                value={adminKey}
+                onChange={(e) => setAdminKey(e.target.value)}
+                placeholder="Enter creator ADMIN_KEY to update statuses"
+                aria-label="Creator admin key"
+                className="w-full sm:w-72 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs text-[var(--ink)] placeholder:text-[var(--ink-subtle)] focus:border-[var(--accent)] focus:outline-none"
+              />
+            )}
+          </div>
+        </section>
+      </main>
+    </>
+  );
+};
+
+// ============================================================================
 // 13. COMPONENT: FOOTER (maps to src/components/Footer.tsx)
 // ============================================================================
 
@@ -4072,6 +4969,18 @@ const Footer: React.FC<FooterProps> = ({ page, onNavigate }) => (
               className="font-semibold text-[var(--ink)] hover:text-[var(--accent)] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] rounded"
             >
               Recommender
+            </NavAnchor>
+            <span aria-hidden="true">·</span>
+          </>
+        )}
+        {page !== 'requests' && (
+          <>
+            <NavAnchor
+              href="/requests"
+              onNavigate={() => onNavigate('requests')}
+              className="font-semibold text-[var(--ink)] hover:text-[var(--accent)] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] rounded"
+            >
+              Requests
             </NavAnchor>
             <span aria-hidden="true">·</span>
           </>
@@ -4140,7 +5049,9 @@ export default function App() {
 
   useEffect(() => {
     document.title =
-      page === 'community'
+      page === 'requests'
+        ? 'Feature Requests & Feedback — Koma'
+        : page === 'community'
         ? 'Community — Koma Manga & Manhwa Guide'
         : page === 'faqs'
         ? 'FAQs — Koma Manga & Manhwa Guide'
@@ -4149,7 +5060,13 @@ export default function App() {
 
   const navigateTo = useCallback((target: AppPage) => {
     const nextPath =
-      target === 'community' ? '/community' : target === 'faqs' ? '/faqs' : '/';
+      target === 'requests'
+        ? '/requests'
+        : target === 'community'
+        ? '/community'
+        : target === 'faqs'
+        ? '/faqs'
+        : '/';
     try {
       if (window.location.pathname !== nextPath || window.location.hash !== '') {
         window.history.pushState({ page: target }, '', nextPath);
@@ -4209,6 +5126,7 @@ export default function App() {
   );
   const commentsState = useCommunityComments();
   const updatesState = useDevUpdates();
+  const requestsState = useFeatureRequests();
   const [seenUpdateId, setSeenUpdateId] = useState<string | null>(() => {
     try {
       return window.localStorage.getItem(SEEN_UPDATE_KEY);
@@ -4421,7 +5339,22 @@ export default function App() {
         }
       `}</style>
 
-      {page === 'community' ? (
+      {page === 'requests' ? (
+        <RequestsPage
+          onNavigate={navigateTo}
+          theme={theme}
+          onToggleTheme={toggleTheme}
+          loungeOpen={loungeOpen}
+          loungeTab={loungeTab}
+          hasUnreadUpdates={hasUnreadUpdates}
+          onToggleLounge={handleToggleLounge}
+          persona={persona}
+          onRerollPersona={handleRerollPersona}
+          requestsState={requestsState}
+          lastQueryText={queryText}
+          lastIntentId={response?.intent_id ?? null}
+        />
+      ) : page === 'community' ? (
         <CommunityPage
           onNavigate={navigateTo}
           theme={theme}

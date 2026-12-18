@@ -16,6 +16,7 @@ try:
         comment_rate_limiter,
         comment_store,
         rate_limiter,
+        request_store,
         state_store,
         update_store,
     )
@@ -29,6 +30,7 @@ except ImportError:
         comment_rate_limiter,
         comment_store,
         rate_limiter,
+        request_store,
         state_store,
         update_store,
     )
@@ -315,6 +317,7 @@ def test_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     admin_rate_limiter.reset()
     comment_store.reset_cache()
     update_store.reset_cache()
+    request_store.reset_cache()
 
     tax_data, slugs = router.load_taxonomy(str(tax_path))
     monkeypatch.setattr(router, "tax", tax_data)
@@ -1131,3 +1134,76 @@ def test_build_database_from_raw_mangabaka_record(tmp_path: Path):
     ).fetchone()
     con.close()
     assert row == ("https://images.mangabaka.dev/test.jpg", 840, "series", "official_english", 388.0)
+
+
+def test_feature_requests_board_voting_and_admin_status(test_env, monkeypatch: pytest.MonkeyPatch):
+    client: TestClient = test_env["client"]
+
+    assert client.get("/requests").json() == {"requests": [], "total": 0}
+
+    # Link spam in title or description is rejected
+    r_spam = client.post(
+        "/requests",
+        json={
+            "title": "Check https://spam.example.com",
+            "category": "Feature",
+            "description": "spam",
+            "author_name": "JadeScholar-42",
+            "flair": "Murim Cultivator",
+            "voter_id": "voter-uuid-12345",
+        },
+    )
+    assert r_spam.status_code == 422
+
+    r_create = client.post(
+        "/requests",
+        json={
+            "title": "Add quick no-harem pill",
+            "category": "Feature",
+            "description": "One-click exclusion toggle.",
+            "author_name": "JadeScholar-42",
+            "flair": "Murim Cultivator",
+            "voter_id": "voter-uuid-12345",
+        },
+    )
+    assert r_create.status_code == 201
+    req_a = r_create.json()
+    assert req_a["upvotes_count"] == 1
+    assert req_a["voted"] is True
+    assert req_a["status"] == "Open"
+
+    # Same voter clicking vote again removes their vote; second voter adds a vote
+    r_unvote = client.post(f"/requests/{req_a['id']}/vote", json={"voter_id": "voter-uuid-12345"})
+    assert r_unvote.status_code == 200
+    assert r_unvote.json() == {"id": req_a["id"], "upvotes_count": 0, "voted": False}
+
+    r_vote_b = client.post(f"/requests/{req_a['id']}/vote", json={"voter_id": "voter-uuid-99999"})
+    assert r_vote_b.status_code == 200
+    assert r_vote_b.json() == {"id": req_a["id"], "upvotes_count": 1, "voted": True}
+
+    # Admin status updates require ADMIN_KEY
+    monkeypatch.setenv("ADMIN_KEY", "koma-admin-secret")
+    assert (
+        client.patch(
+            f"/requests/{req_a['id']}/status",
+            json={"status": "Planned"},
+            headers={"X-Admin-Key": "wrong"},
+        ).status_code
+        == 403
+    )
+    r_planned = client.patch(
+        f"/requests/{req_a['id']}/status",
+        json={"status": "Planned"},
+        headers={"X-Admin-Key": "koma-admin-secret"},
+    )
+    assert r_planned.status_code == 200
+    assert r_planned.json()["status"] == "Planned"
+
+    assert (
+        client.delete(
+            f"/requests/{req_a['id']}",
+            headers={"X-Admin-Key": "koma-admin-secret"},
+        ).status_code
+        == 200
+    )
+    assert client.get("/requests").json() == {"requests": [], "total": 0}

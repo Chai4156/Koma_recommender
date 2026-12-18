@@ -103,6 +103,27 @@ class StateStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_dev_updates_created_at
                 ON dev_updates(created_at DESC);
+                CREATE TABLE IF NOT EXISTS feature_requests (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    description TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'Open',
+                    upvotes_count INTEGER NOT NULL DEFAULT 1,
+                    author_name TEXT NOT NULL,
+                    flair TEXT NOT NULL,
+                    context_prompt TEXT,
+                    context_intent_id TEXT,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_feature_requests_top
+                ON feature_requests(upvotes_count DESC, created_at DESC);
+                CREATE TABLE IF NOT EXISTS request_votes (
+                    request_id TEXT NOT NULL,
+                    voter_hash TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY (request_id, voter_hash)
+                );
                 """
             )
             existing_cols = {
@@ -185,6 +206,7 @@ class StateStore:
             finally:
                 con.close()
 
+
     def save_session(
         self,
         norm_text: str,
@@ -229,6 +251,7 @@ class StateStore:
                 raise
             finally:
                 con.close()
+
         return intent_id
 
     def get_session(self, intent_id: str) -> dict[str, Any] | None:
@@ -297,6 +320,7 @@ class StateStore:
             finally:
                 con.close()
 
+
     def get_daily_gemini_calls(self) -> int:
         day = self._today_utc()
         with self._lock:
@@ -337,6 +361,7 @@ class StateStore:
                 raise
             finally:
                 con.close()
+
 
     def list_feedback(self, intent_id: str | None = None) -> list[dict[str, Any]]:
         with self._lock:
@@ -407,6 +432,7 @@ class StateStore:
                 raise
             finally:
                 con.close()
+
         return {
             "id": comment_id,
             "author_name": author_name,
@@ -471,6 +497,7 @@ class StateStore:
                 raise
             finally:
                 con.close()
+
         return {
             "id": update_id,
             "tag": tag,
@@ -520,6 +547,229 @@ class StateStore:
                 raise
             finally:
                 con.close()
+
+    def append_request(
+        self,
+        title: str,
+        category: str,
+        description: str,
+        author_name: str,
+        flair: str,
+        voter_hash: str | None = None,
+        context_prompt: str | None = None,
+        context_intent_id: str | None = None,
+    ) -> dict[str, Any]:
+        request_id = uuid.uuid4().hex[:16]
+        now = self._now_iso()
+        initial_votes = 1 if voter_hash else 0
+        with self._lock:
+            con = self._connect()
+            try:
+                con.execute("BEGIN IMMEDIATE")
+                con.execute(
+                    """
+                    INSERT INTO feature_requests(
+                        id, title, category, description, status, upvotes_count,
+                        author_name, flair, context_prompt, context_intent_id, created_at
+                    )
+                    VALUES (?, ?, ?, ?, 'Open', ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        request_id,
+                        title,
+                        category,
+                        description,
+                        initial_votes,
+                        author_name,
+                        flair,
+                        context_prompt,
+                        context_intent_id,
+                        now,
+                    ),
+                )
+                if voter_hash:
+                    con.execute(
+                        "INSERT INTO request_votes(request_id, voter_hash, created_at) VALUES (?, ?, ?)",
+                        (request_id, voter_hash, now),
+                    )
+                con.execute("COMMIT")
+            except Exception:
+                con.execute("ROLLBACK")
+                raise
+            finally:
+                con.close()
+        return {
+            "id": request_id,
+            "title": title,
+            "category": category,
+            "description": description,
+            "status": "Open",
+            "upvotes_count": initial_votes,
+            "author_name": author_name,
+            "flair": flair,
+            "context_prompt": context_prompt,
+            "context_intent_id": context_intent_id,
+            "created_at": now,
+            "voted": bool(voter_hash),
+        }
+
+    def list_requests(
+        self,
+        sort: str = "top",
+        limit: int = 50,
+        voter_hash: str | None = None,
+    ) -> list[dict[str, Any]]:
+        safe_limit = max(1, min(int(limit), 100))
+        order_sql = (
+            "created_at DESC"
+            if sort == "new"
+            else "upvotes_count DESC, created_at DESC"
+        )
+        with self._lock:
+            con = self._connect()
+            try:
+                rows = con.execute(
+                    f"""
+                    SELECT id, title, category, description, status, upvotes_count,
+                           author_name, flair, context_prompt, context_intent_id, created_at
+                    FROM feature_requests
+                    ORDER BY {order_sql}
+                    LIMIT ?
+                    """,
+                    (safe_limit,),
+                ).fetchall()
+                voted_ids: set[str] = set()
+                if voter_hash and rows:
+                    voted_rows = con.execute(
+                        "SELECT request_id FROM request_votes WHERE voter_hash = ?",
+                        (voter_hash,),
+                    ).fetchall()
+                    voted_ids = {str(vr[0]) for vr in voted_rows}
+                return [
+                    {
+                        "id": r[0],
+                        "title": r[1],
+                        "category": r[2],
+                        "description": r[3],
+                        "status": r[4],
+                        "upvotes_count": int(r[5]),
+                        "author_name": r[6],
+                        "flair": r[7],
+                        "context_prompt": r[8],
+                        "context_intent_id": r[9],
+                        "created_at": r[10],
+                        "voted": r[0] in voted_ids,
+                    }
+                    for r in rows
+                ]
+            finally:
+                con.close()
+
+    def toggle_request_vote(self, request_id: str, voter_hash: str) -> dict[str, Any] | None:
+        now = self._now_iso()
+        with self._lock:
+            con = self._connect()
+            try:
+                con.execute("BEGIN IMMEDIATE")
+                row = con.execute(
+                    "SELECT upvotes_count FROM feature_requests WHERE id = ?",
+                    (request_id,),
+                ).fetchone()
+                if not row:
+                    con.execute("ROLLBACK")
+                    return None
+                current = int(row[0])
+                existing = con.execute(
+                    "SELECT 1 FROM request_votes WHERE request_id = ? AND voter_hash = ?",
+                    (request_id, voter_hash),
+                ).fetchone()
+                if existing:
+                    con.execute(
+                        "DELETE FROM request_votes WHERE request_id = ? AND voter_hash = ?",
+                        (request_id, voter_hash),
+                    )
+                    new_count = max(0, current - 1)
+                    voted = False
+                else:
+                    con.execute(
+                        "INSERT INTO request_votes(request_id, voter_hash, created_at) VALUES (?, ?, ?)",
+                        (request_id, voter_hash, now),
+                    )
+                    new_count = current + 1
+                    voted = True
+                con.execute(
+                    "UPDATE feature_requests SET upvotes_count = ? WHERE id = ?",
+                    (new_count, request_id),
+                )
+                con.execute("COMMIT")
+                return {
+                    "id": request_id,
+                    "upvotes_count": new_count,
+                    "voted": voted,
+                }
+            except Exception:
+                con.execute("ROLLBACK")
+                raise
+            finally:
+                con.close()
+
+    def update_request_status(self, request_id: str, status: str) -> dict[str, Any] | None:
+        with self._lock:
+            con = self._connect()
+            try:
+                con.execute("BEGIN IMMEDIATE")
+                cur = con.execute(
+                    "UPDATE feature_requests SET status = ? WHERE id = ?",
+                    (status, request_id),
+                )
+                if cur.rowcount == 0:
+                    con.execute("ROLLBACK")
+                    return None
+                row = con.execute(
+                    """
+                    SELECT id, title, category, description, status, upvotes_count,
+                           author_name, flair, context_prompt, context_intent_id, created_at
+                    FROM feature_requests WHERE id = ?
+                    """,
+                    (request_id,),
+                ).fetchone()
+                con.execute("COMMIT")
+                return {
+                    "id": row[0],
+                    "title": row[1],
+                    "category": row[2],
+                    "description": row[3],
+                    "status": row[4],
+                    "upvotes_count": int(row[5]),
+                    "author_name": row[6],
+                    "flair": row[7],
+                    "context_prompt": row[8],
+                    "context_intent_id": row[9],
+                    "created_at": row[10],
+                    "voted": False,
+                }
+            except Exception:
+                con.execute("ROLLBACK")
+                raise
+            finally:
+                con.close()
+
+    def delete_request(self, request_id: str) -> bool:
+        with self._lock:
+            con = self._connect()
+            try:
+                con.execute("BEGIN IMMEDIATE")
+                con.execute("DELETE FROM request_votes WHERE request_id = ?", (request_id,))
+                cur = con.execute("DELETE FROM feature_requests WHERE id = ?", (request_id,))
+                deleted = cur.rowcount > 0
+                con.execute("COMMIT")
+                return deleted
+            except Exception:
+                con.execute("ROLLBACK")
+                raise
+            finally:
+                con.close()
+
 
 
 class _FirestoreCachedStore:
@@ -714,6 +964,194 @@ class UpdateStore(_FirestoreCachedStore):
         return True
 
 
+class RequestStore(_FirestoreCachedStore):
+    """Upvotable feedback/feature request board backed by Firestore or local SQLite."""
+
+    def __init__(self, fallback_store: StateStore, cache_ttl_s: float = 30.0) -> None:
+        super().__init__(cache_ttl_s=cache_ttl_s)
+        self._fallback = fallback_store
+        self._sort_cache: dict[str, tuple[float, int, list[dict[str, Any]]]] = {}
+
+    @staticmethod
+    def _collection_name() -> str:
+        return os.environ.get("FIRESTORE_REQUESTS_COLLECTION", "feature_requests").strip() or "feature_requests"
+
+    def reset_cache(self) -> None:
+        super().reset_cache()
+        with self._lock:
+            self._sort_cache.clear()
+
+    @staticmethod
+    def _normalize_doc(doc_id: str, data: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "id": str(data.get("id") or doc_id),
+            "title": str(data.get("title") or ""),
+            "category": str(data.get("category") or "Feature"),
+            "description": str(data.get("description") or ""),
+            "status": str(data.get("status") or "Open"),
+            "upvotes_count": int(data.get("upvotes_count") or 0),
+            "author_name": str(data.get("author_name") or "Anonymous"),
+            "flair": str(data.get("flair") or "Reader"),
+            "context_prompt": str(data["context_prompt"]) if data.get("context_prompt") else None,
+            "context_intent_id": str(data["context_intent_id"]) if data.get("context_intent_id") else None,
+            "created_at": str(data.get("created_at") or ""),
+            "voted": False,
+        }
+
+    def list_requests(
+        self,
+        sort: str = "top",
+        limit: int = 50,
+        voter_hash: str | None = None,
+    ) -> list[dict[str, Any]]:
+        safe_limit = max(1, min(int(limit), 100))
+        norm_sort = "new" if sort == "new" else "top"
+        if not self._use_firestore():
+            return self._fallback.list_requests(
+                sort=norm_sort, limit=safe_limit, voter_hash=voter_hash
+            )
+
+        now = time.monotonic()
+        with self._lock:
+            cached = self._sort_cache.get(norm_sort)
+            if cached and now < cached[0] and cached[1] >= safe_limit:
+                return [dict(item) for item in cached[2][:safe_limit]]
+
+        from google.cloud import firestore
+
+        client = self._get_firestore()
+        order_field = "created_at" if norm_sort == "new" else "upvotes_count"
+        docs = (
+            client.collection(self._collection_name())
+            .order_by(order_field, direction=firestore.Query.DESCENDING)
+            .limit(safe_limit)
+            .stream()
+        )
+        rows = [self._normalize_doc(doc.id, doc.to_dict() or {}) for doc in docs]
+        if norm_sort == "top":
+            rows.sort(key=lambda r: (r["upvotes_count"], r["created_at"]), reverse=True)
+
+        with self._lock:
+            self._sort_cache[norm_sort] = (
+                time.monotonic() + self._cache_ttl_s,
+                safe_limit,
+                rows,
+            )
+        return [dict(item) for item in rows]
+
+    def create_request(
+        self,
+        title: str,
+        category: str,
+        description: str,
+        author_name: str,
+        flair: str,
+        voter_hash: str | None = None,
+        context_prompt: str | None = None,
+        context_intent_id: str | None = None,
+    ) -> dict[str, Any]:
+        if not self._use_firestore():
+            return self._fallback.append_request(
+                title=title,
+                category=category,
+                description=description,
+                author_name=author_name,
+                flair=flair,
+                voter_hash=voter_hash,
+                context_prompt=context_prompt,
+                context_intent_id=context_intent_id,
+            )
+
+        request_id = uuid.uuid4().hex[:16]
+        created_at = StateStore._now_iso()
+        initial_votes = 1 if voter_hash else 0
+        record = {
+            "id": request_id,
+            "title": title,
+            "category": category,
+            "description": description,
+            "status": "Open",
+            "upvotes_count": initial_votes,
+            "author_name": author_name,
+            "flair": flair,
+            "context_prompt": context_prompt,
+            "context_intent_id": context_intent_id,
+            "created_at": created_at,
+        }
+        client = self._get_firestore()
+        doc_ref = client.collection(self._collection_name()).document(request_id)
+        doc_ref.set(record)
+        if voter_hash:
+            doc_ref.collection("votes").document(voter_hash).set({"created_at": created_at})
+        self.reset_cache()
+        out = dict(record)
+        out["voted"] = bool(voter_hash)
+        return out
+
+    def toggle_vote(self, request_id: str, voter_hash: str) -> dict[str, Any] | None:
+        if not self._use_firestore():
+            return self._fallback.toggle_request_vote(request_id=request_id, voter_hash=voter_hash)
+
+        from google.cloud import firestore
+
+        client = self._get_firestore()
+        doc_ref = client.collection(self._collection_name()).document(request_id)
+        vote_ref = doc_ref.collection("votes").document(voter_hash)
+
+        @firestore.transactional
+        def _txn(transaction: Any) -> dict[str, Any] | None:
+            snap = doc_ref.get(transaction=transaction)
+            if not snap.exists:
+                return None
+            current = int((snap.to_dict() or {}).get("upvotes_count") or 0)
+            vote_snap = vote_ref.get(transaction=transaction)
+            if vote_snap.exists:
+                new_count = max(0, current - 1)
+                transaction.delete(vote_ref)
+                voted = False
+            else:
+                new_count = current + 1
+                transaction.set(vote_ref, {"created_at": StateStore._now_iso()})
+                voted = True
+            transaction.update(doc_ref, {"upvotes_count": new_count})
+            return {"id": request_id, "upvotes_count": new_count, "voted": voted}
+
+        result = _txn(client.transaction())
+        if result is not None:
+            self.reset_cache()
+        return result
+
+    def update_status(self, request_id: str, status: str) -> dict[str, Any] | None:
+        if not self._use_firestore():
+            return self._fallback.update_request_status(request_id=request_id, status=status)
+
+        client = self._get_firestore()
+        doc_ref = client.collection(self._collection_name()).document(request_id)
+        snap = doc_ref.get()
+        if not snap.exists:
+            return None
+        doc_ref.update({"status": status})
+        data = snap.to_dict() or {}
+        data["status"] = status
+        self.reset_cache()
+        return self._normalize_doc(doc_ref.id, data)
+
+    def delete_request(self, request_id: str) -> bool:
+        if not self._use_firestore():
+            return self._fallback.delete_request(request_id)
+
+        client = self._get_firestore()
+        doc_ref = client.collection(self._collection_name()).document(request_id)
+        snap = doc_ref.get()
+        if not snap.exists:
+            return False
+        for vdoc in doc_ref.collection("votes").stream():
+            vdoc.reference.delete()
+        doc_ref.delete()
+        self.reset_cache()
+        return True
+
+
 class RateLimiter:
     """Thread-safe sliding-window per-IP rate limiter."""
 
@@ -753,6 +1191,7 @@ class RateLimiter:
 state_store = StateStore()
 comment_store = CommentStore(state_store)
 update_store = UpdateStore(state_store)
+request_store = RequestStore(state_store)
 rate_limiter = RateLimiter()
 comment_rate_limiter = RateLimiter(default_per_min=5, env_var="COMMENT_RATE_LIMIT_PER_MIN")
 admin_rate_limiter = RateLimiter(default_per_min=10, env_var="ADMIN_RATE_LIMIT_PER_MIN")

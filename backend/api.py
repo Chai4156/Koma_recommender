@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import json
 import os
@@ -25,6 +26,7 @@ try:
         comment_rate_limiter,
         comment_store,
         rate_limiter,
+        request_store,
         state_store,
         update_store,
     )
@@ -36,6 +38,7 @@ except ImportError:
         comment_rate_limiter,
         comment_store,
         rate_limiter,
+        request_store,
         state_store,
         update_store,
     )
@@ -364,6 +367,95 @@ class GifSearchResponse(BaseModel):
     results: list[GifItemOut]
 
 
+_LINK_SPAM_RE = re.compile(r"(?:https?://|www\.)", re.IGNORECASE)
+
+
+def _hash_voter_id(voter_id: Optional[str]) -> Optional[str]:
+    cleaned = (voter_id or "").strip()
+    if not cleaned:
+        return None
+    return hashlib.sha256(cleaned.encode("utf-8")).hexdigest()[:32]
+
+
+class RequestCreateRequest(BaseModel):
+    title: str = Field(..., min_length=3, max_length=90)
+    category: Literal["Bug", "Feature", "Rec Quality"] = "Feature"
+    description: str = Field(default="", max_length=500)
+    author_name: str = Field(..., min_length=1, max_length=40)
+    flair: str = Field(..., min_length=1, max_length=40)
+    voter_id: Optional[str] = Field(default=None, min_length=8, max_length=64)
+    context_prompt: Optional[str] = Field(default=None, max_length=200)
+    context_intent_id: Optional[str] = Field(default=None, max_length=64)
+
+    @field_validator("title")
+    @classmethod
+    def clean_req_title(cls, v: str) -> str:
+        cleaned = re.sub(r"\s+", " ", v).strip()
+        if len(cleaned) < 3:
+            raise ValueError("Title must be at least 3 characters")
+        if _LINK_SPAM_RE.search(cleaned):
+            raise ValueError("Links are not allowed in request titles")
+        return cleaned
+
+    @field_validator("description")
+    @classmethod
+    def clean_req_desc(cls, v: str) -> str:
+        cleaned = re.sub(r"\n{3,}", "\n\n", (v or "").strip())
+        if _LINK_SPAM_RE.search(cleaned):
+            raise ValueError("Links are not allowed in request descriptions")
+        return cleaned
+
+    @field_validator("author_name", "flair")
+    @classmethod
+    def clean_req_author(cls, v: str) -> str:
+        cleaned = re.sub(r"\s+", " ", v).strip()
+        if not cleaned:
+            raise ValueError("Value must not be empty")
+        return cleaned
+
+    @field_validator("context_prompt", "context_intent_id")
+    @classmethod
+    def clean_req_context(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        cleaned = re.sub(r"\s+", " ", v).strip()
+        return cleaned or None
+
+
+class RequestOut(BaseModel):
+    id: str
+    title: str
+    category: str
+    description: str
+    status: str
+    upvotes_count: int
+    author_name: str
+    flair: str
+    context_prompt: Optional[str] = None
+    context_intent_id: Optional[str] = None
+    created_at: str
+    voted: bool = False
+
+
+class RequestsListResponse(BaseModel):
+    requests: list[RequestOut]
+    total: int
+
+
+class RequestVoteIn(BaseModel):
+    voter_id: str = Field(..., min_length=8, max_length=64)
+
+
+class RequestVoteOut(BaseModel):
+    id: str
+    upvotes_count: int
+    voted: bool
+
+
+class RequestStatusIn(BaseModel):
+    status: Literal["Open", "Planned", "In Progress", "Shipped"]
+
+
 class HealthResponse(BaseModel):
     ok: bool
     db_records: int
@@ -624,6 +716,89 @@ def create_app() -> FastAPI:
     ) -> GifSearchResponse:
         payload = _search_gifs_provider(q, limit)
         return GifSearchResponse(**payload)
+
+    @application.get(
+        "/requests",
+        response_model=RequestsListResponse,
+        dependencies=[Depends(enforce_rate_limit)],
+    )
+    def get_requests(
+        sort: Literal["top", "new"] = "top",
+        limit: int = Query(default=50, ge=1, le=100),
+        voter_id: Optional[str] = Query(default=None, max_length=64),
+    ) -> RequestsListResponse:
+        rows = request_store.list_requests(
+            sort=sort,
+            limit=limit,
+            voter_hash=_hash_voter_id(voter_id),
+        )
+        items = [RequestOut(**row) for row in rows]
+        return RequestsListResponse(requests=items, total=len(items))
+
+    @application.post(
+        "/requests",
+        response_model=RequestOut,
+        status_code=201,
+        dependencies=[Depends(enforce_comment_rate_limit)],
+    )
+    def post_request(body: RequestCreateRequest) -> RequestOut:
+        created = request_store.create_request(
+            title=body.title,
+            category=body.category,
+            description=body.description,
+            author_name=body.author_name,
+            flair=body.flair,
+            voter_hash=_hash_voter_id(body.voter_id),
+            context_prompt=body.context_prompt,
+            context_intent_id=body.context_intent_id,
+        )
+        return RequestOut(**created)
+
+    @application.post(
+        "/requests/{request_id}/vote",
+        response_model=RequestVoteOut,
+        dependencies=[Depends(enforce_rate_limit)],
+    )
+    def toggle_request_vote(request_id: str, body: RequestVoteIn) -> RequestVoteOut:
+        voter_hash = _hash_voter_id(body.voter_id)
+        assert voter_hash is not None
+        res = request_store.toggle_vote(request_id=request_id, voter_hash=voter_hash)
+        if res is None:
+            raise APIError(
+                status_code=404,
+                code="REQUEST_NOT_FOUND",
+                message="Request entry not found.",
+            )
+        return RequestVoteOut(**res)
+
+    @application.patch(
+        "/requests/{request_id}/status",
+        response_model=RequestOut,
+        dependencies=[Depends(require_admin_key)],
+    )
+    def patch_request_status(request_id: str, body: RequestStatusIn) -> RequestOut:
+        updated = request_store.update_status(request_id=request_id, status=body.status)
+        if updated is None:
+            raise APIError(
+                status_code=404,
+                code="REQUEST_NOT_FOUND",
+                message="Request entry not found.",
+            )
+        return RequestOut(**updated)
+
+    @application.delete(
+        "/requests/{request_id}",
+        dependencies=[Depends(require_admin_key)],
+    )
+    def delete_request(request_id: str) -> dict[str, bool]:
+        ok = request_store.delete_request(request_id)
+        if not ok:
+            raise APIError(
+                status_code=404,
+                code="REQUEST_NOT_FOUND",
+                message="Request entry not found.",
+            )
+        return {"ok": True}
 
     @application.get("/health", response_model=HealthResponse)
     def get_health() -> JSONResponse:

@@ -10,6 +10,7 @@ export default defineConfig({
       '/refilter': 'http://localhost:8000',
       '/feedback': 'http://localhost:8000',
       '/comments': 'http://localhost:8000',
+      '/requests': 'http://localhost:8000',
       '/updates': 'http://localhost:8000',
       '/gifs': 'http://localhost:8000',
       '/health': 'http://localhost:8000',
