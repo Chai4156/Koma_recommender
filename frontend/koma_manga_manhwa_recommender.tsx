@@ -4955,11 +4955,34 @@ interface FooterProps {
 const Footer: React.FC<FooterProps> = ({ page, onNavigate }) => (
   <footer className="mt-auto border-t border-[var(--border)] bg-[var(--bg)] py-8">
     <div className="mx-auto max-w-7xl px-4 sm:px-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-[var(--ink-muted)]">
-      <p>
-        <strong className="font-semibold text-[var(--ink)]">How it works:</strong> Your request is
-        parsed into structured tropes and matched against our catalog—filter changes re-query the
-        database instantly without re-running AI.
-      </p>
+      <div className="space-y-1">
+        <p>
+          <strong className="font-semibold text-[var(--ink)]">How it works:</strong> Your request is
+          parsed into structured tropes and matched against our catalog—filter changes re-query the
+          database instantly without re-running AI.
+        </p>
+        <p className="text-[11px] text-[var(--ink-subtle)]">
+          Metadata from{' '}
+          <a
+            href="https://mangabaka.org"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="font-semibold text-[var(--ink-muted)] underline decoration-[var(--border-strong)] hover:text-[var(--accent)]"
+          >
+            MangaBaka
+          </a>{' '}
+          (non-commercial,{' '}
+          <a
+            href="https://creativecommons.org/licenses/by-nc-sa/4.0/"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="underline decoration-[var(--border-strong)] hover:text-[var(--accent)]"
+          >
+            CC BY-NC-SA 4.0
+          </a>
+          ). No chapters or scans hosted.
+        </p>
+      </div>
       <div className="flex flex-wrap items-center gap-3 shrink-0">
         {page !== 'home' && (
           <>
