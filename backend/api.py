@@ -27,6 +27,8 @@ try:
         comment_store,
         rate_limiter,
         request_store,
+        share_rate_limiter,
+        snapshot_store,
         state_store,
         update_store,
     )
@@ -39,6 +41,8 @@ except ImportError:
         comment_store,
         rate_limiter,
         request_store,
+        share_rate_limiter,
+        snapshot_store,
         state_store,
         update_store,
     )
@@ -259,6 +263,50 @@ class RecommendResponse(BaseModel):
 class FeedbackResponse(BaseModel):
     ok: bool
     id: int
+
+
+class ShareCreateRequest(BaseModel):
+    intent_id: str = Field(..., min_length=1, max_length=64)
+    filters: FiltersIn = Field(default_factory=FiltersIn)
+    limit: int = Field(default=13, ge=1, le=50)
+    offset: int = Field(default=0, ge=0, le=1000)
+
+
+class ShareCreateResponse(BaseModel):
+    id: str
+    created_at: str
+    expires_at: str
+
+
+class ShareSnapshotOut(BaseModel):
+    id: str
+    prompt: str
+    filters: FiltersIn
+    intent: IntentOut
+    results: list[SeriesResultOut]
+    total: int
+    degraded: bool
+    not_found_titles: list[str]
+    skipped_titles: list[str]
+    can_explore: bool = False
+    created_at: str
+    expires_at: str
+
+
+class ShareExploreRequest(BaseModel):
+    filters: FiltersIn = Field(default_factory=FiltersIn)
+    limit: int = Field(default=13, ge=1, le=50)
+    offset: int = Field(default=0, ge=0, le=1000)
+
+
+class ShareExploreResponse(BaseModel):
+    intent: IntentOut
+    results: list[SeriesResultOut]
+    total: int
+    latency_ms: LatencyMsOut
+    degraded: bool
+    not_found_titles: list[str]
+    skipped_titles: list[str]
 
 
 class CommentCreateRequest(BaseModel):
@@ -564,6 +612,15 @@ def create_app() -> FastAPI:
                 message="Too many comments posted too quickly. Please wait a minute and try again.",
             )
 
+    def enforce_share_rate_limit(request: Request) -> None:
+        ip = _client_ip(request)
+        if not share_rate_limiter.allow(ip):
+            raise APIError(
+                status_code=429,
+                code="RATE_LIMITED",
+                message="Too many share links created too quickly. Please wait a minute and try again.",
+            )
+
     def require_admin_key(request: Request) -> None:
         ip = _client_ip(request)
         if not admin_rate_limiter.allow(ip):
@@ -625,6 +682,135 @@ def create_app() -> FastAPI:
                 message=f"Unknown intent_id: {body.intent_id}",
             )
         return RecommendResponse(**payload)
+
+    @application.post(
+        "/share",
+        response_model=ShareCreateResponse,
+        status_code=201,
+        dependencies=[Depends(enforce_share_rate_limit)],
+    )
+    def post_share(body: ShareCreateRequest) -> ShareCreateResponse:
+        session = state_store.get_session(body.intent_id)
+        if session is None:
+            raise APIError(
+                status_code=404,
+                code="INTENT_NOT_FOUND",
+                message=f"Unknown intent_id: {body.intent_id}",
+            )
+        clean_filters = body.filters.model_dump()
+        payload = router.refilter(
+            intent_id=body.intent_id,
+            filters=clean_filters,
+            limit=body.limit,
+            offset=body.offset,
+            store=state_store,
+            db=catalog_db,
+        )
+        if payload is None:
+            raise APIError(
+                status_code=404,
+                code="INTENT_NOT_FOUND",
+                message=f"Unknown intent_id: {body.intent_id}",
+            )
+        saved = snapshot_store.create_snapshot(
+            intent_id=body.intent_id,
+            prompt=session["norm_text"],
+            filters=clean_filters,
+            payload=payload,
+            limit=body.limit,
+            offset=body.offset,
+            base_intent=session["base_intent"],
+            seed_titles=session["seed_titles"],
+        )
+        return ShareCreateResponse(
+            id=saved["id"],
+            created_at=saved["created_at"],
+            expires_at=saved["expires_at"],
+        )
+
+    @application.get(
+        "/share/{snapshot_id}",
+        response_model=ShareSnapshotOut,
+        dependencies=[Depends(enforce_rate_limit)],
+    )
+    def get_share_snapshot(snapshot_id: str) -> ShareSnapshotOut:
+        if not re.fullmatch(r"[a-f0-9]{12,32}", snapshot_id):
+            raise APIError(
+                status_code=404,
+                code="SNAPSHOT_NOT_FOUND",
+                message="Snapshot not found or expired.",
+            )
+        snap = snapshot_store.get_snapshot(snapshot_id)
+        if snap is None:
+            raise APIError(
+                status_code=404,
+                code="SNAPSHOT_NOT_FOUND",
+                message="Snapshot not found or expired.",
+            )
+        return ShareSnapshotOut(
+            id=snap["id"],
+            prompt=snap["prompt"],
+            filters=snap["filters"],
+            intent=snap["intent"],
+            results=snap["results"],
+            total=snap["total"],
+            degraded=snap["degraded"],
+            not_found_titles=snap["not_found_titles"],
+            skipped_titles=snap["skipped_titles"],
+            can_explore=bool(snap.get("base_intent")),
+            created_at=snap["created_at"],
+            expires_at=snap["expires_at"],
+        )
+
+    @application.post(
+        "/share/{snapshot_id}/explore",
+        response_model=ShareExploreResponse,
+        dependencies=[Depends(enforce_rate_limit)],
+    )
+    def post_share_explore(
+        snapshot_id: str,
+        body: ShareExploreRequest,
+    ) -> ShareExploreResponse:
+        if not re.fullmatch(r"[a-f0-9]{12,32}", snapshot_id):
+            raise APIError(
+                status_code=404,
+                code="SNAPSHOT_NOT_FOUND",
+                message="Snapshot not found or expired.",
+            )
+        snap = snapshot_store.get_snapshot(snapshot_id)
+        if snap is None:
+            raise APIError(
+                status_code=404,
+                code="SNAPSHOT_NOT_FOUND",
+                message="Snapshot not found or expired.",
+            )
+        base_intent = snap.get("base_intent")
+        if not isinstance(base_intent, dict) or not base_intent:
+            raise APIError(
+                status_code=409,
+                code="SNAPSHOT_EXPLORE_UNAVAILABLE",
+                message="Live filter switching is not available for this snapshot.",
+            )
+        payload = router.run_from_intent(
+            intent_id=f"snap-{snapshot_id}",
+            base_intent=base_intent,
+            user_text=snap["prompt"],
+            filters=body.filters.model_dump(),
+            seed_titles=snap.get("seed_titles") or [],
+            degraded=bool(snap.get("degraded", False)),
+            limit=body.limit,
+            offset=body.offset,
+            db=catalog_db,
+        )
+        return ShareExploreResponse(
+            intent=payload["intent"],
+            results=payload["results"],
+            total=payload["total"],
+            latency_ms=payload["latency_ms"],
+            degraded=payload["degraded"],
+            not_found_titles=payload["not_found_titles"],
+            skipped_titles=payload["skipped_titles"],
+        )
 
     @application.post(
         "/feedback",

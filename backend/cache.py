@@ -10,7 +10,7 @@ import threading
 import time
 import uuid
 from collections import defaultdict, deque
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -124,6 +124,23 @@ class StateStore:
                     created_at TEXT NOT NULL,
                     PRIMARY KEY (request_id, voter_hash)
                 );
+                CREATE TABLE IF NOT EXISTS shared_snapshots (
+                    id TEXT PRIMARY KEY,
+                    prompt TEXT NOT NULL,
+                    filters_json TEXT NOT NULL,
+                    intent_json TEXT NOT NULL,
+                    results_json TEXT NOT NULL,
+                    total INTEGER NOT NULL,
+                    degraded INTEGER NOT NULL DEFAULT 0,
+                    not_found_titles_json TEXT NOT NULL,
+                    skipped_titles_json TEXT NOT NULL,
+                    base_intent_json TEXT,
+                    seed_titles_json TEXT,
+                    created_at TEXT NOT NULL,
+                    expires_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_shared_snapshots_expires_at
+                ON shared_snapshots(expires_at);
                 """
             )
             existing_cols = {
@@ -132,6 +149,12 @@ class StateStore:
             for col in ("gif_url", "reply_to_id", "reply_to_author", "reply_to_snippet"):
                 if col not in existing_cols:
                     con.execute(f"ALTER TABLE comments ADD COLUMN {col} TEXT")
+            snap_cols = {
+                r[1] for r in con.execute("PRAGMA table_info(shared_snapshots)").fetchall()
+            }
+            for col in ("base_intent_json", "seed_titles_json"):
+                if col not in snap_cols:
+                    con.execute(f"ALTER TABLE shared_snapshots ADD COLUMN {col} TEXT")
             self._initialized_paths.add(path)
         return con
 
@@ -770,6 +793,127 @@ class StateStore:
             finally:
                 con.close()
 
+    def save_snapshot(self, record: dict[str, Any]) -> dict[str, Any]:
+        snap_id = str(record["id"])
+        now_dt = datetime.now(timezone.utc)
+        with self._lock:
+            con = self._connect()
+            try:
+                con.execute("BEGIN IMMEDIATE")
+                existing = con.execute(
+                    """
+                    SELECT id, prompt, filters_json, intent_json, results_json, total,
+                           degraded, not_found_titles_json, skipped_titles_json,
+                           base_intent_json, seed_titles_json,
+                           created_at, expires_at
+                    FROM shared_snapshots WHERE id = ?
+                    """,
+                    (snap_id,),
+                ).fetchone()
+                if existing and not SnapshotStore._is_expired(existing[12], now_dt):
+                    con.execute("COMMIT")
+                    return {
+                        "id": existing[0],
+                        "prompt": existing[1],
+                        "filters": json.loads(existing[2]),
+                        "intent": json.loads(existing[3]),
+                        "results": json.loads(existing[4]),
+                        "total": int(existing[5]),
+                        "degraded": bool(existing[6]),
+                        "not_found_titles": json.loads(existing[7]),
+                        "skipped_titles": json.loads(existing[8]),
+                        "base_intent": json.loads(existing[9]) if existing[9] else None,
+                        "seed_titles": json.loads(existing[10]) if existing[10] else [],
+                        "created_at": existing[11],
+                        "expires_at": existing[12],
+                    }
+                base_intent = record.get("base_intent")
+                con.execute(
+                    """
+                    INSERT INTO shared_snapshots(
+                        id, prompt, filters_json, intent_json, results_json, total,
+                        degraded, not_found_titles_json, skipped_titles_json,
+                        base_intent_json, seed_titles_json,
+                        created_at, expires_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        prompt = excluded.prompt,
+                        filters_json = excluded.filters_json,
+                        intent_json = excluded.intent_json,
+                        results_json = excluded.results_json,
+                        total = excluded.total,
+                        degraded = excluded.degraded,
+                        not_found_titles_json = excluded.not_found_titles_json,
+                        skipped_titles_json = excluded.skipped_titles_json,
+                        base_intent_json = excluded.base_intent_json,
+                        seed_titles_json = excluded.seed_titles_json,
+                        created_at = excluded.created_at,
+                        expires_at = excluded.expires_at
+                    """,
+                    (
+                        snap_id,
+                        str(record["prompt"]),
+                        json.dumps(record["filters"], ensure_ascii=False),
+                        json.dumps(record["intent"], ensure_ascii=False),
+                        json.dumps(record["results"], ensure_ascii=False),
+                        int(record["total"]),
+                        1 if record["degraded"] else 0,
+                        json.dumps(record["not_found_titles"], ensure_ascii=False),
+                        json.dumps(record["skipped_titles"], ensure_ascii=False),
+                        json.dumps(base_intent, ensure_ascii=False)
+                        if base_intent is not None
+                        else None,
+                        json.dumps(list(record.get("seed_titles") or []), ensure_ascii=False),
+                        str(record["created_at"]),
+                        str(record["expires_at"]),
+                    ),
+                )
+                con.execute("COMMIT")
+                return dict(record)
+            except Exception:
+                con.execute("ROLLBACK")
+                raise
+            finally:
+                con.close()
+
+    def get_snapshot(self, snapshot_id: str) -> dict[str, Any] | None:
+        now_dt = datetime.now(timezone.utc)
+        with self._lock:
+            con = self._connect()
+            try:
+                row = con.execute(
+                    """
+                    SELECT id, prompt, filters_json, intent_json, results_json, total,
+                           degraded, not_found_titles_json, skipped_titles_json,
+                           base_intent_json, seed_titles_json,
+                           created_at, expires_at
+                    FROM shared_snapshots WHERE id = ?
+                    """,
+                    (snapshot_id,),
+                ).fetchone()
+                if not row:
+                    return None
+                if SnapshotStore._is_expired(row[12], now_dt):
+                    con.execute("DELETE FROM shared_snapshots WHERE id = ?", (snapshot_id,))
+                    return None
+                return {
+                    "id": row[0],
+                    "prompt": row[1],
+                    "filters": json.loads(row[2]),
+                    "intent": json.loads(row[3]),
+                    "results": json.loads(row[4]),
+                    "total": int(row[5]),
+                    "degraded": bool(row[6]),
+                    "not_found_titles": json.loads(row[7]),
+                    "skipped_titles": json.loads(row[8]),
+                    "base_intent": json.loads(row[9]) if row[9] else None,
+                    "seed_titles": json.loads(row[10]) if row[10] else [],
+                    "created_at": row[11],
+                    "expires_at": row[12],
+                }
+            finally:
+                con.close()
+
 
 
 class _FirestoreCachedStore:
@@ -1152,6 +1296,186 @@ class RequestStore(_FirestoreCachedStore):
         return True
 
 
+class SnapshotStore(_FirestoreCachedStore):
+    """Immutable shareable recommendation snapshots backed by Firestore or local SQLite."""
+
+    _MAX_CACHE_ITEMS = 200
+
+    def __init__(self, fallback_store: StateStore, cache_ttl_s: float = 300.0) -> None:
+        super().__init__(cache_ttl_s=cache_ttl_s)
+        self._fallback = fallback_store
+        self._item_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+
+    @staticmethod
+    def _collection_name() -> str:
+        return (
+            os.environ.get("FIRESTORE_SNAPSHOTS_COLLECTION", "shared_snapshots").strip()
+            or "shared_snapshots"
+        )
+
+    @staticmethod
+    def ttl_days() -> int:
+        raw = os.environ.get("SNAPSHOT_TTL_DAYS")
+        if raw is not None:
+            try:
+                return max(1, min(int(raw), 365))
+            except ValueError:
+                pass
+        return 30
+
+    @staticmethod
+    def make_snapshot_id(
+        intent_id: str,
+        filters: dict[str, Any],
+        limit: int,
+        offset: int,
+    ) -> str:
+        payload = json.dumps(
+            {
+                "intent_id": intent_id,
+                "filters": filters,
+                "limit": int(limit),
+                "offset": int(offset),
+            },
+            sort_keys=True,
+            ensure_ascii=False,
+        )
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
+
+    @staticmethod
+    def _is_expired(expires_at: Any, now_dt: datetime | None = None) -> bool:
+        if not expires_at:
+            return False
+        ref = now_dt or datetime.now(timezone.utc)
+        try:
+            exp_dt = datetime.fromisoformat(str(expires_at).replace("Z", "+00:00"))
+            if exp_dt.tzinfo is None:
+                exp_dt = exp_dt.replace(tzinfo=timezone.utc)
+            return exp_dt <= ref
+        except ValueError:
+            return True
+
+    @staticmethod
+    def _normalize_doc(doc_id: str, data: dict[str, Any]) -> dict[str, Any]:
+        raw_base = data.get("base_intent")
+        return {
+            "id": str(data.get("id") or doc_id),
+            "prompt": str(data.get("prompt") or ""),
+            "filters": dict(data.get("filters") or {}),
+            "intent": dict(data.get("intent") or {}),
+            "results": list(data.get("results") or []),
+            "total": int(data.get("total") or 0),
+            "degraded": bool(data.get("degraded", False)),
+            "not_found_titles": list(data.get("not_found_titles") or []),
+            "skipped_titles": list(data.get("skipped_titles") or []),
+            "base_intent": dict(raw_base) if isinstance(raw_base, dict) else None,
+            "seed_titles": list(data.get("seed_titles") or []),
+            "created_at": str(data.get("created_at") or ""),
+            "expires_at": str(data.get("expires_at") or ""),
+        }
+
+    def reset_cache(self) -> None:
+        super().reset_cache()
+        with self._lock:
+            self._item_cache.clear()
+
+    def _put_cache(self, snap: dict[str, Any]) -> None:
+        now = time.monotonic()
+        with self._lock:
+            if len(self._item_cache) >= self._MAX_CACHE_ITEMS:
+                oldest_key = min(self._item_cache, key=lambda k: self._item_cache[k][0])
+                self._item_cache.pop(oldest_key, None)
+            self._item_cache[snap["id"]] = (now + self._cache_ttl_s, dict(snap))
+
+    def _get_cache(self, snapshot_id: str) -> dict[str, Any] | None:
+        now = time.monotonic()
+        now_dt = datetime.now(timezone.utc)
+        with self._lock:
+            entry = self._item_cache.get(snapshot_id)
+            if not entry:
+                return None
+            exp_mono, snap = entry
+            if now >= exp_mono or self._is_expired(snap.get("expires_at"), now_dt):
+                self._item_cache.pop(snapshot_id, None)
+                return None
+            return dict(snap)
+
+    def create_snapshot(
+        self,
+        intent_id: str,
+        prompt: str,
+        filters: dict[str, Any],
+        payload: dict[str, Any],
+        limit: int = 13,
+        offset: int = 0,
+        base_intent: dict[str, Any] | None = None,
+        seed_titles: list[str] | None = None,
+    ) -> dict[str, Any]:
+        snap_id = self.make_snapshot_id(intent_id, filters, limit, offset)
+        cached = self._get_cache(snap_id)
+        if cached is not None:
+            return cached
+
+        now_dt = datetime.now(timezone.utc)
+        exp_dt = now_dt + timedelta(days=self.ttl_days())
+        record: dict[str, Any] = {
+            "id": snap_id,
+            "prompt": prompt[:2000],
+            "filters": dict(filters),
+            "intent": dict(payload["intent"]),
+            "results": list(payload["results"]),
+            "total": int(payload["total"]),
+            "degraded": bool(payload.get("degraded", False)),
+            "not_found_titles": list(payload.get("not_found_titles") or []),
+            "skipped_titles": list(payload.get("skipped_titles") or []),
+            "base_intent": dict(base_intent) if isinstance(base_intent, dict) else None,
+            "seed_titles": list(seed_titles or []),
+            "created_at": now_dt.isoformat(),
+            "expires_at": exp_dt.isoformat(),
+        }
+
+        if not self._use_firestore():
+            saved = self._fallback.save_snapshot(record)
+            self._put_cache(saved)
+            return saved
+
+        client = self._get_firestore()
+        doc_ref = client.collection(self._collection_name()).document(snap_id)
+        existing = doc_ref.get()
+        if existing.exists:
+            norm_existing = self._normalize_doc(existing.id, existing.to_dict() or {})
+            if not self._is_expired(norm_existing.get("expires_at"), now_dt):
+                self._put_cache(norm_existing)
+                return norm_existing
+
+        fs_record = dict(record)
+        fs_record["expires_at_ts"] = exp_dt
+        doc_ref.set(fs_record)
+        self._put_cache(record)
+        return record
+
+    def get_snapshot(self, snapshot_id: str) -> dict[str, Any] | None:
+        cached = self._get_cache(snapshot_id)
+        if cached is not None:
+            return cached
+
+        if not self._use_firestore():
+            snap = self._fallback.get_snapshot(snapshot_id)
+            if snap is not None:
+                self._put_cache(snap)
+            return snap
+
+        client = self._get_firestore()
+        snap_doc = client.collection(self._collection_name()).document(snapshot_id).get()
+        if not snap_doc.exists:
+            return None
+        norm = self._normalize_doc(snap_doc.id, snap_doc.to_dict() or {})
+        if self._is_expired(norm.get("expires_at")):
+            return None
+        self._put_cache(norm)
+        return norm
+
+
 class RateLimiter:
     """Thread-safe sliding-window per-IP rate limiter."""
 
@@ -1192,6 +1516,8 @@ state_store = StateStore()
 comment_store = CommentStore(state_store)
 update_store = UpdateStore(state_store)
 request_store = RequestStore(state_store)
+snapshot_store = SnapshotStore(state_store)
 rate_limiter = RateLimiter()
 comment_rate_limiter = RateLimiter(default_per_min=5, env_var="COMMENT_RATE_LIMIT_PER_MIN")
+share_rate_limiter = RateLimiter(default_per_min=10, env_var="SHARE_RATE_LIMIT_PER_MIN")
 admin_rate_limiter = RateLimiter(default_per_min=10, env_var="ADMIN_RATE_LIMIT_PER_MIN")

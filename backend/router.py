@@ -979,13 +979,38 @@ def refilter(
     if session is None:
         return None
 
-    return _execute_pipeline(
+    return run_from_intent(
         intent_id=intent_id,
         base_intent=session["base_intent"],
         user_text=session["norm_text"],
         filters=filters,
-        extra_seed_titles=session["seed_titles"],
+        seed_titles=session["seed_titles"],
         degraded=session["degraded"],
+        limit=limit,
+        offset=offset,
+        db=db,
+    )
+
+
+def run_from_intent(
+    intent_id: str,
+    base_intent: dict[str, Any],
+    user_text: str = "",
+    filters: dict[str, Any] | None = None,
+    seed_titles: list[str] | None = None,
+    degraded: bool = False,
+    limit: int = 13,
+    offset: int = 0,
+    db: CatalogDB = catalog_db,
+) -> dict[str, Any]:
+    """Run deterministic DB retrieval/reranking from a saved intent without calling Gemini."""
+    return _execute_pipeline(
+        intent_id=intent_id,
+        base_intent=base_intent,
+        user_text=user_text,
+        filters=filters,
+        extra_seed_titles=list(seed_titles or []),
+        degraded=degraded,
         llm_ms=0,
         limit=limit,
         offset=offset,
