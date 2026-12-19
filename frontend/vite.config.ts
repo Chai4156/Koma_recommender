@@ -9,6 +9,7 @@ export default defineConfig({
       '/recommend': 'http://localhost:8000',
       '/refilter': 'http://localhost:8000',
       '/feedback': 'http://localhost:8000',
+      '/share': 'http://localhost:8000',
       '/comments': 'http://localhost:8000',
       '/requests': 'http://localhost:8000',
       '/updates': 'http://localhost:8000',

@@ -84,6 +84,53 @@ export interface FeedbackRequest {
   note?: string;
 }
 
+export interface ShareCreateRequest {
+  intent_id: string;
+  filters: Filters;
+  limit?: number;
+  offset?: number;
+}
+
+export interface ShareCreateResponse {
+  id: string;
+  created_at: string;
+  expires_at: string;
+}
+
+export interface ShareSnapshot {
+  id: string;
+  prompt: string;
+  filters: Filters;
+  intent: IntentSummary;
+  results: SeriesItem[];
+  total: number;
+  degraded: boolean;
+  not_found_titles: string[];
+  skipped_titles: string[];
+  can_explore?: boolean;
+  created_at: string;
+  expires_at: string;
+}
+
+export interface ShareExploreRequest {
+  filters: Filters;
+  limit?: number;
+  offset?: number;
+}
+
+export interface ShareExploreResponse {
+  intent: IntentSummary;
+  results: SeriesItem[];
+  total: number;
+  latency_ms: {
+    llm: number;
+    db: number;
+  };
+  degraded: boolean;
+  not_found_titles: string[];
+  skipped_titles: string[];
+}
+
 export interface CommunityComment {
   id: string;
   author_name: string;
@@ -258,7 +305,7 @@ const HERO_POSTER_WALL: string[] = [
   '/posters/10_crown_princess_scandal.jpg',
 ];
 
-type AppPage = 'home' | 'requests' | 'community' | 'faqs';
+type AppPage = 'home' | 'requests' | 'community' | 'faqs' | 'snapshot';
 
 const VOTER_ID_KEY = 'koma_voter_id_v1';
 const VOTED_REQUESTS_KEY = 'koma_voted_requests_v1';
@@ -1129,6 +1176,114 @@ export async function apiSendFeedback(
   return { ok: true };
 }
 
+const MOCK_SNAPSHOTS_KEY = 'koma_mock_snapshots_v1';
+
+function readMockSnapshots(): Record<string, ShareSnapshot> {
+  try {
+    const raw = window.localStorage.getItem(MOCK_SNAPSHOTS_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, ShareSnapshot>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export async function apiCreateSnapshot(
+  req: ShareCreateRequest,
+  signal?: AbortSignal
+): Promise<ShareCreateResponse> {
+  if (!IS_MOCK_MODE) {
+    return postJson<ShareCreateRequest, ShareCreateResponse>('/share', req, signal);
+  }
+  await waitWithAbort(180, signal);
+  const stored = mockIntentStore.get(req.intent_id);
+  const baseCatalog = stored
+    ? stored.rankedIds
+        .map((id) => MOCK_CATALOG.find((c) => c.id === id))
+        .filter((c): c is SeriesItem => Boolean(c))
+    : MOCK_CATALOG;
+  const results = applyFiltersToCatalog(baseCatalog, req.filters).slice(0, 13);
+  const now = new Date();
+  const expires = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
+  const id = `${req.intent_id}${Math.abs(results.length).toString(16)}`.padEnd(12, '0').slice(0, 12).toLowerCase();
+  const snap: ShareSnapshot = {
+    id,
+    prompt: stored?.text ?? '',
+    filters: req.filters,
+    intent: stored?.intent ?? {
+      must: ['strong plot'],
+      boosts: ['smart mc'],
+      keywords: [],
+      similar_to: [],
+      format: req.filters.format,
+      readable_only: req.filters.readable_only,
+    },
+    results,
+    total: results.length,
+    degraded: stored?.degraded ?? false,
+    not_found_titles: stored?.not_found_titles ?? [],
+    skipped_titles: stored?.skipped_titles ?? [],
+    can_explore: true,
+    created_at: now.toISOString(),
+    expires_at: expires.toISOString(),
+  };
+  try {
+    const all = readMockSnapshots();
+    all[id] = snap;
+    window.localStorage.setItem(MOCK_SNAPSHOTS_KEY, JSON.stringify(all));
+  } catch {
+    // Ignore storage errors
+  }
+  return { id, created_at: snap.created_at, expires_at: snap.expires_at };
+}
+
+export async function apiGetSnapshot(
+  snapshotId: string,
+  signal?: AbortSignal
+): Promise<ShareSnapshot> {
+  if (!IS_MOCK_MODE) {
+    return getJson<ShareSnapshot>(`/share/${encodeURIComponent(snapshotId)}`, signal);
+  }
+  await waitWithAbort(140, signal);
+  const snap = readMockSnapshots()[snapshotId];
+  if (!snap || new Date(snap.expires_at).getTime() <= Date.now()) {
+    throw new ApiClientError('Snapshot not found or expired.', 404, 'SNAPSHOT_NOT_FOUND', 'server');
+  }
+  return snap;
+}
+
+export async function apiExploreSnapshot(
+  snapshotId: string,
+  req: ShareExploreRequest,
+  signal?: AbortSignal
+): Promise<ShareExploreResponse> {
+  if (!IS_MOCK_MODE) {
+    return postJson<ShareExploreRequest, ShareExploreResponse>(
+      `/share/${encodeURIComponent(snapshotId)}/explore`,
+      req,
+      signal
+    );
+  }
+  await waitWithAbort(140, signal);
+  const snap = readMockSnapshots()[snapshotId];
+  if (!snap || new Date(snap.expires_at).getTime() <= Date.now()) {
+    throw new ApiClientError('Snapshot not found or expired.', 404, 'SNAPSHOT_NOT_FOUND', 'server');
+  }
+  const filtered = applyFiltersToCatalog(MOCK_CATALOG, req.filters).slice(0, 13);
+  return {
+    intent: {
+      ...snap.intent,
+      format: req.filters.format,
+      readable_only: req.filters.readable_only,
+    },
+    results: filtered,
+    total: filtered.length,
+    latency_ms: { llm: 0, db: 24 },
+    degraded: snap.degraded,
+    not_found_titles: snap.not_found_titles,
+    skipped_titles: snap.skipped_titles,
+  };
+}
+
 let mockCommentsStore: CommunityComment[] = [...MOCK_COMMUNITY_COMMENTS];
 
 export async function apiGetComments(
@@ -1888,6 +2043,16 @@ const IconCheck = ({ className = 'w-3 h-3' }: { className?: string }) => (
   </svg>
 );
 
+const IconShare = ({ className = 'w-3.5 h-3.5' }: { className?: string }) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+    <circle cx="18" cy="5" r="3" />
+    <circle cx="6" cy="12" r="3" />
+    <circle cx="18" cy="19" r="3" />
+    <path d="m8.59 13.51 6.83 3.98" />
+    <path d="m15.41 6.51-6.82 3.98" />
+  </svg>
+);
+
 const IconAlert = ({ className = 'w-4 h-4' }: { className?: string }) => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
     <circle cx="12" cy="12" r="10" />
@@ -2510,60 +2675,147 @@ interface IntentChipsProps {
   intent: IntentSummary;
   latency: { llm: number; db: number };
   total: number;
+  metaLabel?: string;
+  onShare?: () => void;
+  sharing?: boolean;
+  shareStatus?: 'idle' | 'copied' | 'error';
+  sharedUrl?: string | null;
+  shareError?: string | null;
+  onCopySharedUrl?: () => void;
+  onOpenSharedUrl?: (id: string) => void;
+  sharedId?: string | null;
 }
 
-const IntentChips: React.FC<IntentChipsProps> = ({ intent, latency, total }) => {
+const IntentChips: React.FC<IntentChipsProps> = ({
+  intent,
+  latency,
+  total,
+  metaLabel,
+  onShare,
+  sharing = false,
+  shareStatus = 'idle',
+  sharedUrl = null,
+  shareError = null,
+  onCopySharedUrl,
+  onOpenSharedUrl,
+  sharedId = null,
+}) => {
   const excluded = intent.excluded ?? [];
   const hasChips =
     intent.must.length > 0 || intent.boosts.length > 0 || excluded.length > 0;
-  if (!hasChips) return null;
+  if (!hasChips && !onShare && !metaLabel) return null;
+
+  const timingLabel =
+    metaLabel ??
+    `${total} ${total === 1 ? 'title' : 'titles'}${
+      latency.llm > 0
+        ? ` · ${(latency.llm / 1000).toFixed(1)}s AI / ${latency.db}ms DB`
+        : ` · ${latency.db}ms DB`
+    }`;
 
   return (
-    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 py-1">
-      <div className="flex flex-wrap items-center gap-1.5" aria-label="Understood request tags">
-        <span className="mr-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-subtle)]">
-          Understood as
-        </span>
+    <div className="space-y-2 py-1">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-1.5" aria-label="Understood request tags">
+          {hasChips && (
+            <span className="mr-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-subtle)]">
+              Understood as
+            </span>
+          )}
 
-        {/* intent.must -> filled chips (read-only) */}
-        {intent.must.map((tag) => (
-          <span
-            key={`must-${tag}`}
-            className="inline-flex items-center rounded-full bg-[var(--accent)] px-2.5 py-0.5 text-xs font-medium text-white"
-          >
-            {tag}
-          </span>
-        ))}
+          {/* intent.must -> filled chips (read-only) */}
+          {intent.must.map((tag) => (
+            <span
+              key={`must-${tag}`}
+              className="inline-flex items-center rounded-full bg-[var(--accent)] px-2.5 py-0.5 text-xs font-medium text-white"
+            >
+              {tag}
+            </span>
+          ))}
 
-        {/* intent.boosts -> outlined chips (read-only) */}
-        {intent.boosts.map((tag) => (
-          <span
-            key={`boost-${tag}`}
-            className="inline-flex items-center rounded-full border border-[var(--border)] bg-[var(--surface)] px-2.5 py-0.5 text-xs font-medium text-[var(--ink-muted)]"
-          >
-            {tag}
-          </span>
-        ))}
+          {/* intent.boosts -> outlined chips (read-only) */}
+          {intent.boosts.map((tag) => (
+            <span
+              key={`boost-${tag}`}
+              className="inline-flex items-center rounded-full border border-[var(--border)] bg-[var(--surface)] px-2.5 py-0.5 text-xs font-medium text-[var(--ink-muted)]"
+            >
+              {tag}
+            </span>
+          ))}
 
-        {/* intent.excluded -> rose-tinted exclusion chips (read-only) */}
-        {excluded.map((tag) => (
-          <span
-            key={`excl-${tag}`}
-            title={`Excluded: ${tag}`}
-            aria-label={`Excluded: ${tag}`}
-            className="inline-flex items-center rounded-full border border-rose-500/35 bg-rose-500/10 px-2.5 py-0.5 text-xs font-medium text-rose-700 dark:text-rose-300"
-          >
-            no {tag}
-          </span>
-        ))}
+          {/* intent.excluded -> rose-tinted exclusion chips (read-only) */}
+          {excluded.map((tag) => (
+            <span
+              key={`excl-${tag}`}
+              title={`Excluded: ${tag}`}
+              aria-label={`Excluded: ${tag}`}
+              className="inline-flex items-center rounded-full border border-rose-500/35 bg-rose-500/10 px-2.5 py-0.5 text-xs font-medium text-rose-700 dark:text-rose-300"
+            >
+              no {tag}
+            </span>
+          ))}
+        </div>
+
+        <div className="flex items-center gap-2.5 shrink-0">
+          <div className="font-mono text-[11px] text-[var(--ink-subtle)]">{timingLabel}</div>
+          {onShare && (
+            <button
+              type="button"
+              onClick={onShare}
+              disabled={sharing}
+              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1 text-[11px] font-semibold text-[var(--ink-muted)] hover:border-[var(--accent)] hover:text-[var(--ink)] disabled:opacity-50 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+            >
+              {shareStatus === 'copied' ? (
+                <>
+                  <IconCheck className="w-3 h-3 text-emerald-500" />
+                  <span className="text-emerald-600 dark:text-emerald-400">Link copied</span>
+                </>
+              ) : (
+                <>
+                  <IconShare className="w-3 h-3" />
+                  <span>{sharing ? 'Saving…' : 'Share'}</span>
+                </>
+              )}
+            </button>
+          )}
+        </div>
       </div>
 
-      <div className="font-mono text-[11px] text-[var(--ink-subtle)] shrink-0">
-        {total} {total === 1 ? 'title' : 'titles'}
-        {latency.llm > 0
-          ? ` · ${(latency.llm / 1000).toFixed(1)}s AI / ${latency.db}ms DB`
-          : ` · ${latency.db}ms DB`}
-      </div>
+      {sharedUrl && (
+        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-xs">
+          <span className="font-medium text-[var(--ink-muted)]">Frozen snapshot (30 days):</span>
+          <code className="min-w-0 flex-1 truncate rounded bg-[var(--bg-subtle)] px-2 py-0.5 font-mono text-[11px] text-[var(--ink)]">
+            {sharedUrl}
+          </code>
+          {onCopySharedUrl && (
+            <button
+              type="button"
+              onClick={onCopySharedUrl}
+              className="rounded-lg border border-[var(--border)] px-2.5 py-1 text-[11px] font-semibold text-[var(--ink-muted)] hover:border-[var(--accent)] hover:text-[var(--ink)] transition-colors"
+            >
+              Copy
+            </button>
+          )}
+          {onOpenSharedUrl && sharedId && (
+            <a
+              href={`/s/${sharedId}`}
+              onClick={(e) => {
+                e.preventDefault();
+                onOpenSharedUrl(sharedId);
+              }}
+              className="rounded-lg bg-[var(--accent)] px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-95 transition-opacity"
+            >
+              Open
+            </a>
+          )}
+        </div>
+      )}
+
+      {shareError && (
+        <p role="alert" className="text-xs text-rose-600 dark:text-rose-400">
+          {shareError}
+        </p>
+      )}
     </div>
   );
 };
@@ -2661,14 +2913,15 @@ const NoticeBanners: React.FC<NoticeBannersProps> = ({
 
 interface SeriesCardProps {
   series: SeriesItem;
-  vote: 1 | -1 | undefined;
-  savedNote: string | undefined;
-  onVote: (seriesId: number, vote: 1 | -1) => void;
-  onSaveNote: (seriesId: number, note: string) => void;
+  vote?: 1 | -1 | undefined;
+  savedNote?: string | undefined;
+  onVote?: (seriesId: number, vote: 1 | -1) => void;
+  onSaveNote?: (seriesId: number, note: string) => void;
+  readOnly?: boolean;
 }
 
 const SeriesCard: React.FC<SeriesCardProps> = React.memo(
-  ({ series, vote, savedNote, onVote, onSaveNote }) => {
+  ({ series, vote, savedNote, onVote, onSaveNote, readOnly = false }) => {
     const [imgFailed, setImgFailed] = useState(false);
     const [synopsisExpanded, setSynopsisExpanded] = useState(false);
     const [revealed, setRevealed] = useState(false);
@@ -2695,7 +2948,7 @@ const SeriesCard: React.FC<SeriesCardProps> = React.memo(
 
     const handleNoteSubmit = (e: FormEvent) => {
       e.preventDefault();
-      if (!noteDraft.trim()) return;
+      if (!noteDraft.trim() || !onSaveNote) return;
       onSaveNote(series.id, noteDraft);
       setNoteDraft('');
     };
@@ -2863,86 +3116,88 @@ const SeriesCard: React.FC<SeriesCardProps> = React.memo(
           )}
 
           {/* Footer: Optimistic Thumbs Up / Down + Optional 1-Line Comment */}
-          <div className="mt-auto pt-3.5">
-            <div className="flex items-center justify-between border-t border-[var(--border-subtle)] pt-2.5">
-              <span className="text-[11px] text-[var(--ink-subtle)]">
-                {vote === 1
-                  ? 'Marked relevant'
-                  : vote === -1
-                  ? 'Marked not a fit'
-                  : 'Good match?'}
-              </span>
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  disabled={vote !== undefined}
-                  onClick={() => onVote(series.id, 1)}
-                  aria-label={`Thumbs up for ${series.title}`}
-                  aria-pressed={vote === 1}
-                  className={`rounded-lg p-1.5 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
-                    vote === 1
-                      ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                      : vote === -1
-                      ? 'text-[var(--ink-subtle)] opacity-35 cursor-not-allowed'
-                      : 'text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-emerald-600 dark:hover:text-emerald-400'
-                  }`}
-                >
-                  <IconThumbUp filled={vote === 1} />
-                </button>
-                <button
-                  type="button"
-                  disabled={vote !== undefined}
-                  onClick={() => onVote(series.id, -1)}
-                  aria-label={`Thumbs down for ${series.title}`}
-                  aria-pressed={vote === -1}
-                  className={`rounded-lg p-1.5 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
-                    vote === -1
-                      ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
-                      : vote === 1
-                      ? 'text-[var(--ink-subtle)] opacity-35 cursor-not-allowed'
-                      : 'text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-rose-600 dark:hover:text-rose-400'
-                  }`}
-                >
-                  <IconThumbDown filled={vote === -1} />
-                </button>
+          {!readOnly && onVote && (
+            <div className="mt-auto pt-3.5">
+              <div className="flex items-center justify-between border-t border-[var(--border-subtle)] pt-2.5">
+                <span className="text-[11px] text-[var(--ink-subtle)]">
+                  {vote === 1
+                    ? 'Marked relevant'
+                    : vote === -1
+                    ? 'Marked not a fit'
+                    : 'Good match?'}
+                </span>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={vote !== undefined}
+                    onClick={() => onVote(series.id, 1)}
+                    aria-label={`Thumbs up for ${series.title}`}
+                    aria-pressed={vote === 1}
+                    className={`rounded-lg p-1.5 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
+                      vote === 1
+                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                        : vote === -1
+                        ? 'text-[var(--ink-subtle)] opacity-35 cursor-not-allowed'
+                        : 'text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-emerald-600 dark:hover:text-emerald-400'
+                    }`}
+                  >
+                    <IconThumbUp filled={vote === 1} />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={vote !== undefined}
+                    onClick={() => onVote(series.id, -1)}
+                    aria-label={`Thumbs down for ${series.title}`}
+                    aria-pressed={vote === -1}
+                    className={`rounded-lg p-1.5 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
+                      vote === -1
+                        ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                        : vote === 1
+                        ? 'text-[var(--ink-subtle)] opacity-35 cursor-not-allowed'
+                        : 'text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-rose-600 dark:hover:text-rose-400'
+                    }`}
+                  >
+                    <IconThumbDown filled={vote === -1} />
+                  </button>
+                </div>
               </div>
-            </div>
 
-            {/* Optional one-line comment after voting (sends note to POST /feedback) */}
-            {vote !== undefined && (
-              <div className="mt-2">
-                {savedNote ? (
-                  <p className="flex items-center gap-1.5 rounded-lg bg-[var(--bg-subtle)] px-2.5 py-1.5 text-[11px] text-[var(--ink-muted)]">
-                    <IconCheck className="w-3 h-3 shrink-0 text-emerald-500" />
-                    <span className="truncate">&ldquo;{savedNote}&rdquo;</span>
-                  </p>
-                ) : (
-                  <form onSubmit={handleNoteSubmit} className="flex items-center gap-1.5">
-                    <label htmlFor={`note-${series.id}`} className="sr-only">
-                      Optional one-line comment for {series.title}
-                    </label>
-                    <input
-                      id={`note-${series.id}`}
-                      type="text"
-                      maxLength={140}
-                      value={noteDraft}
-                      onChange={(e) => setNoteDraft(e.target.value)}
-                      placeholder="Optional 1-line comment…"
-                      className="min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 py-1 text-[11px] text-[var(--ink)] placeholder:text-[var(--ink-subtle)] focus:border-[var(--accent)] focus:outline-none focus:ring-1 focus:ring-[var(--accent-ring)]"
-                    />
-                    <button
-                      type="submit"
-                      disabled={!noteDraft.trim()}
-                      aria-label="Send comment"
-                      className="inline-flex items-center justify-center rounded-lg bg-[var(--accent)] p-1.5 text-white hover:opacity-95 disabled:opacity-35 transition-opacity focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-                    >
-                      <IconSend className="w-3 h-3" />
-                    </button>
-                  </form>
-                )}
-              </div>
-            )}
-          </div>
+              {/* Optional one-line comment after voting (sends note to POST /feedback) */}
+              {vote !== undefined && (
+                <div className="mt-2">
+                  {savedNote ? (
+                    <p className="flex items-center gap-1.5 rounded-lg bg-[var(--bg-subtle)] px-2.5 py-1.5 text-[11px] text-[var(--ink-muted)]">
+                      <IconCheck className="w-3 h-3 shrink-0 text-emerald-500" />
+                      <span className="truncate">&ldquo;{savedNote}&rdquo;</span>
+                    </p>
+                  ) : (
+                    <form onSubmit={handleNoteSubmit} className="flex items-center gap-1.5">
+                      <label htmlFor={`note-${series.id}`} className="sr-only">
+                        Optional one-line comment for {series.title}
+                      </label>
+                      <input
+                        id={`note-${series.id}`}
+                        type="text"
+                        maxLength={140}
+                        value={noteDraft}
+                        onChange={(e) => setNoteDraft(e.target.value)}
+                        placeholder="Optional 1-line comment…"
+                        className="min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 py-1 text-[11px] text-[var(--ink)] placeholder:text-[var(--ink-subtle)] focus:border-[var(--accent)] focus:outline-none focus:ring-1 focus:ring-[var(--accent-ring)]"
+                      />
+                      <button
+                        type="submit"
+                        disabled={!noteDraft.trim()}
+                        aria-label="Send comment"
+                        className="inline-flex items-center justify-center rounded-lg bg-[var(--accent)] p-1.5 text-white hover:opacity-95 disabled:opacity-35 transition-opacity focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+                      >
+                        <IconSend className="w-3 h-3" />
+                      </button>
+                    </form>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </article>
     );
@@ -3006,23 +3261,32 @@ const EmptyState: React.FC<{ hasActiveFilters: boolean; onResetFilters: () => vo
 // 12B. NAVIGATION HELPERS & SHARED TOP NAV
 // ============================================================================
 
-function resolvePageFromLocation(): AppPage {
-  if (typeof window === 'undefined') return 'home';
+interface AppRoute {
+  page: AppPage;
+  snapshotId: string | null;
+}
+
+function resolveRouteFromLocation(): AppRoute {
+  if (typeof window === 'undefined') return { page: 'home', snapshotId: null };
   const normalizedPath = window.location.pathname.replace(/\/+$/, '') || '/';
+  const snapMatch = normalizedPath.match(/^\/s\/([a-f0-9]{12,32})$/i);
+  if (snapMatch) {
+    return { page: 'snapshot', snapshotId: snapMatch[1].toLowerCase() };
+  }
   if (
     normalizedPath === '/requests' ||
     normalizedPath === '/feedback' ||
     window.location.hash === '#requests'
   ) {
-    return 'requests';
+    return { page: 'requests', snapshotId: null };
   }
   if (normalizedPath === '/community' || window.location.hash === '#community') {
-    return 'community';
+    return { page: 'community', snapshotId: null };
   }
   if (normalizedPath === '/faqs' || window.location.hash === '#faqs') {
-    return 'faqs';
+    return { page: 'faqs', snapshotId: null };
   }
-  return 'home';
+  return { page: 'home', snapshotId: null };
 }
 
 interface NavAnchorProps {
@@ -4959,6 +5223,374 @@ const RequestsPage: React.FC<RequestsPageProps> = ({
 };
 
 // ============================================================================
+// 12G. COMPONENT: SHARED SNAPSHOT PAGE (/s/<id>)
+// ============================================================================
+
+interface SnapshotPageProps {
+  snapshotId: string;
+  onNavigate: (target: AppPage) => void;
+  onTryPrompt: (prompt: string) => void;
+  theme: 'light' | 'dark';
+  onToggleTheme: () => void;
+  loungeOpen: boolean;
+  loungeTab: LoungeTab;
+  hasUnreadUpdates: boolean;
+  onToggleLounge: (tab: LoungeTab) => void;
+}
+
+const formatSnapshotDate = (iso: string): string => {
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return '';
+  return dt.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+};
+
+const filtersEqual = (a: Filters, b: Filters): boolean =>
+  a.type === b.type &&
+  a.format === b.format &&
+  a.readable_only === b.readable_only &&
+  a.include_suggestive === b.include_suggestive &&
+  a.include_mature === b.include_mature;
+
+const SnapshotPage: React.FC<SnapshotPageProps> = ({
+  snapshotId,
+  onNavigate,
+  onTryPrompt,
+  theme,
+  onToggleTheme,
+  loungeOpen,
+  loungeTab,
+  hasUnreadUpdates,
+  onToggleLounge,
+}) => {
+  const [snapshot, setSnapshot] = useState<ShareSnapshot | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  const [activeFilters, setActiveFilters] = useState<Filters>(DEFAULT_FILTERS);
+  const [liveResult, setLiveResult] = useState<ShareExploreResponse | null>(null);
+  const [exploring, setExploring] = useState(false);
+  const [exploreError, setExploreError] = useState<ApiClientError | null>(null);
+  const [ageModalOpen, setAgeModalOpen] = useState(false);
+  const exploreAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    exploreAbortRef.current?.abort();
+    setLoading(true);
+    setError(null);
+    setSnapshot(null);
+    setLiveResult(null);
+    setExploreError(null);
+    setExploring(false);
+
+    apiGetSnapshot(snapshotId, controller.signal)
+      .then((data) => {
+        setSnapshot(data);
+        setActiveFilters(data.filters);
+        setLoading(false);
+      })
+      .catch((err) => {
+        if (controller.signal.aborted) return;
+        const msg =
+          err instanceof ApiClientError && err.status === 404
+            ? 'This snapshot could not be found or has expired.'
+            : err instanceof ApiClientError
+            ? err.message
+            : 'Could not load this shared snapshot.';
+        setError(msg);
+        setLoading(false);
+      });
+
+    return () => {
+      controller.abort();
+      exploreAbortRef.current?.abort();
+    };
+  }, [snapshotId]);
+
+  const applySnapshotFilter = useCallback(
+    (patch: Partial<Filters>) => {
+      if (!snapshot || !snapshot.can_explore) return;
+      const nextFilters: Filters = { ...activeFilters, ...patch };
+      setActiveFilters(nextFilters);
+      exploreAbortRef.current?.abort();
+      setExploreError(null);
+
+      if (filtersEqual(nextFilters, snapshot.filters)) {
+        setLiveResult(null);
+        setExploring(false);
+        return;
+      }
+
+      const controller = new AbortController();
+      exploreAbortRef.current = controller;
+      setExploring(true);
+
+      apiExploreSnapshot(snapshot.id, { filters: nextFilters }, controller.signal)
+        .then((res) => {
+          if (controller.signal.aborted) return;
+          setLiveResult(res);
+          setExploring(false);
+        })
+        .catch((err) => {
+          if (controller.signal.aborted) return;
+          setExploring(false);
+          setExploreError(
+            err instanceof ApiClientError
+              ? err
+              : new ApiClientError('Failed to update filters.', 0, 'UNKNOWN', 'server')
+          );
+        });
+    },
+    [snapshot, activeFilters]
+  );
+
+  const handleResetToShared = useCallback(() => {
+    if (!snapshot) return;
+    exploreAbortRef.current?.abort();
+    setActiveFilters(snapshot.filters);
+    setLiveResult(null);
+    setExploreError(null);
+    setExploring(false);
+  }, [snapshot]);
+
+  const handleToggleMature = useCallback(
+    (nextVal: boolean) => {
+      if (!nextVal) {
+        applySnapshotFilter({ include_mature: false });
+        return;
+      }
+      let confirmed = false;
+      try {
+        confirmed = window.localStorage.getItem(AGE_STORAGE_KEY) === 'true';
+      } catch {
+        confirmed = false;
+      }
+      if (confirmed) {
+        applySnapshotFilter({ include_mature: true });
+      } else {
+        setAgeModalOpen(true);
+      }
+    },
+    [applySnapshotFilter]
+  );
+
+  const handleConfirmAge = useCallback(() => {
+    try {
+      window.localStorage.setItem(AGE_STORAGE_KEY, 'true');
+    } catch {
+      // Ignore storage errors
+    }
+    setAgeModalOpen(false);
+    applySnapshotFilter({ include_mature: true });
+  }, [applySnapshotFilter]);
+
+  const handleCopyLink = useCallback(async () => {
+    const url = `${window.location.origin}/s/${snapshotId}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setCopied(false);
+    }
+  }, [snapshotId]);
+
+  const isViewingShared = !snapshot || filtersEqual(activeFilters, snapshot.filters);
+  const displayIntent = liveResult?.intent ?? snapshot?.intent;
+  const displayResults = liveResult?.results ?? snapshot?.results ?? [];
+  const displayTotal = liveResult?.total ?? snapshot?.total ?? 0;
+  const displayDegraded = liveResult?.degraded ?? snapshot?.degraded ?? false;
+  const displayNotFound = liveResult?.not_found_titles ?? snapshot?.not_found_titles ?? [];
+  const displaySkipped = liveResult?.skipped_titles ?? snapshot?.skipped_titles ?? [];
+
+  const filterBadges: string[] = [];
+  if (snapshot) {
+    if (snapshot.filters.type !== 'all') {
+      filterBadges.push(
+        snapshot.filters.type.charAt(0).toUpperCase() + snapshot.filters.type.slice(1)
+      );
+    }
+    if (snapshot.filters.format !== 'any') {
+      filterBadges.push(snapshot.filters.format.replace('_', ' '));
+    }
+    if (snapshot.filters.readable_only) filterBadges.push('Official English');
+    if (snapshot.filters.include_suggestive) filterBadges.push('Suggestive');
+    if (snapshot.filters.include_mature) filterBadges.push('18+');
+  }
+
+  return (
+    <>
+      <TopNav
+        page="snapshot"
+        onNavigate={onNavigate}
+        theme={theme}
+        onToggleTheme={onToggleTheme}
+        loungeOpen={loungeOpen}
+        loungeTab={loungeTab}
+        hasUnreadUpdates={hasUnreadUpdates}
+        onToggleLounge={onToggleLounge}
+      />
+
+      <main className="mx-auto w-full max-w-7xl flex-1 px-4 sm:px-6 pb-12 pt-4 space-y-5">
+        {loading ? (
+          <div className="space-y-5">
+            <div className="h-24 rounded-2xl border border-[var(--border)] bg-[var(--surface)] animate-pulse" />
+            <SkeletonGrid />
+          </div>
+        ) : error || !snapshot || !displayIntent ? (
+          <section className="mx-auto max-w-lg rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-6 py-10 text-center space-y-4">
+            <h1 className="text-xl font-bold text-[var(--ink)]">Snapshot unavailable</h1>
+            <p className="text-sm text-[var(--ink-muted)]">
+              {error ?? 'This snapshot could not be found or has expired.'}
+            </p>
+            <button
+              type="button"
+              onClick={() => onNavigate('home')}
+              className="inline-flex items-center justify-center rounded-xl bg-[var(--accent)] px-4 py-2 text-xs font-semibold text-white hover:opacity-95 transition-opacity"
+            >
+              Start a new search
+            </button>
+          </section>
+        ) : (
+          <>
+            <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
+                <div className="space-y-2 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-[var(--accent-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--accent)]">
+                      <IconShare className="w-3 h-3" />
+                      {isViewingShared ? 'Shared snapshot' : 'Live filter view'}
+                    </span>
+                    <span className="text-[11px] text-[var(--ink-subtle)]">
+                      Saved {formatSnapshotDate(snapshot.created_at)}
+                      {snapshot.expires_at
+                        ? ` · expires ${formatSnapshotDate(snapshot.expires_at)}`
+                        : ''}
+                    </span>
+                  </div>
+
+                  {snapshot.prompt ? (
+                    <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-[var(--ink)] break-words">
+                      &ldquo;{snapshot.prompt}&rdquo;
+                    </h1>
+                  ) : (
+                    <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-[var(--ink)]">
+                      Curated recommendations
+                    </h1>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                    {filterBadges.map((badge) => (
+                      <span
+                        key={badge}
+                        className="rounded-md border border-[var(--border)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-muted)]"
+                      >
+                        {badge}
+                      </span>
+                    ))}
+                    {!isViewingShared && (
+                      <button
+                        type="button"
+                        onClick={handleResetToShared}
+                        className="rounded-md border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--accent)] hover:opacity-90 transition-opacity"
+                      >
+                        Reset to shared view
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleCopyLink}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] px-3.5 py-2 text-xs font-semibold text-[var(--ink)] hover:border-[var(--accent)] transition-colors"
+                  >
+                    {copied ? (
+                      <>
+                        <IconCheck className="w-3.5 h-3.5 text-emerald-500" />
+                        Copied
+                      </>
+                    ) : (
+                      <>
+                        <IconShare className="w-3.5 h-3.5" />
+                        Copy link
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onTryPrompt(snapshot.prompt)}
+                    className="inline-flex items-center justify-center rounded-xl bg-[var(--accent)] px-3.5 py-2 text-xs font-semibold text-white hover:opacity-95 transition-opacity"
+                  >
+                    Try your own search
+                  </button>
+                </div>
+              </div>
+            </section>
+
+            {snapshot.can_explore && (
+              <FilterBar
+                filters={activeFilters}
+                onChangeFilter={applySnapshotFilter}
+                onToggleMature={handleToggleMature}
+                refiltering={exploring}
+              />
+            )}
+
+            <NoticeBanners
+              error={exploreError}
+              onRetry={() => applySnapshotFilter({})}
+              degraded={displayDegraded}
+              notFoundTitles={displayNotFound}
+              skippedTitles={displaySkipped}
+            />
+
+            <IntentChips
+              intent={displayIntent}
+              latency={{ llm: 0, db: liveResult?.latency_ms.db ?? 0 }}
+              total={displayTotal}
+              metaLabel={
+                isViewingShared
+                  ? `${displayTotal} ${displayTotal === 1 ? 'title' : 'titles'} · frozen snapshot`
+                  : `${displayTotal} ${displayTotal === 1 ? 'title' : 'titles'} · live DB filter (${
+                      liveResult?.latency_ms.db ?? 0
+                    }ms)`
+              }
+            />
+
+            {displayResults.length > 0 ? (
+              <section
+                aria-label="Shared recommended titles"
+                className={`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-5 transition-opacity duration-200 ${
+                  exploring ? 'opacity-60' : 'opacity-100'
+                }`}
+              >
+                {displayResults.map((series) => (
+                  <SeriesCard key={series.id} series={series} readOnly />
+                ))}
+              </section>
+            ) : (
+              <EmptyState
+                hasActiveFilters={!isViewingShared}
+                onResetFilters={handleResetToShared}
+              />
+            )}
+          </>
+        )}
+      </main>
+
+      <AgeGateModal
+        open={ageModalOpen}
+        onConfirm={handleConfirmAge}
+        onCancel={() => setAgeModalOpen(false)}
+      />
+    </>
+  );
+};
+
+// ============================================================================
 // 13. COMPONENT: FOOTER (maps to src/components/Footer.tsx)
 // ============================================================================
 
@@ -5072,11 +5704,13 @@ const Footer: React.FC<FooterProps> = ({ page, onNavigate }) => (
 // ============================================================================
 
 export default function App() {
-  // Client-side route state ('/' for recommender home, '/faqs' for dedicated FAQ page)
-  const [page, setPage] = useState<AppPage>(() => resolvePageFromLocation());
+  // Client-side route state ('/', '/faqs', '/community', '/requests', '/s/<id>')
+  const [route, setRoute] = useState<AppRoute>(() => resolveRouteFromLocation());
+  const page = route.page;
+  const snapshotId = route.snapshotId;
 
   useEffect(() => {
-    const syncRoute = () => setPage(resolvePageFromLocation());
+    const syncRoute = () => setRoute(resolveRouteFromLocation());
     window.addEventListener('popstate', syncRoute);
     window.addEventListener('hashchange', syncRoute);
     return () => {
@@ -5087,7 +5721,9 @@ export default function App() {
 
   useEffect(() => {
     document.title =
-      page === 'requests'
+      page === 'snapshot'
+        ? 'Shared recommendations — Koma'
+        : page === 'requests'
         ? 'Feature Requests & Feedback — Koma'
         : page === 'community'
         ? 'Community — Koma Manga & Manhwa Guide'
@@ -5112,7 +5748,20 @@ export default function App() {
     } catch {
       // Ignore history access restrictions
     }
-    setPage(target);
+    setRoute({ page: target, snapshotId: null });
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }, []);
+
+  const navigateToSnapshot = useCallback((id: string) => {
+    const nextPath = `/s/${id}`;
+    try {
+      if (window.location.pathname !== nextPath || window.location.hash !== '') {
+        window.history.pushState({ page: 'snapshot', snapshotId: id }, '', nextPath);
+      }
+    } catch {
+      // Ignore history access restrictions
+    }
+    setRoute({ page: 'snapshot', snapshotId: id });
     window.scrollTo({ top: 0, behavior: 'auto' });
   }, []);
 
@@ -5147,6 +5796,20 @@ export default function App() {
   // Current recommendation payload
   const [response, setResponse] = useState<RecommendResponse | null>(null);
   const [lastAction, setLastAction] = useState<'recommend' | 'refilter' | null>(null);
+
+  // Shareable frozen snapshot state
+  const [sharing, setSharing] = useState(false);
+  const [shareStatus, setShareStatus] = useState<'idle' | 'copied' | 'error'>('idle');
+  const [sharedId, setSharedId] = useState<string | null>(null);
+  const [sharedUrl, setSharedUrl] = useState<string | null>(null);
+  const [shareError, setShareError] = useState<string | null>(null);
+
+  const resetShareState = useCallback(() => {
+    setSharedId(null);
+    setSharedUrl(null);
+    setShareStatus('idle');
+    setShareError(null);
+  }, []);
 
   // 18+ confirmation modal state
   const [ageModalOpen, setAgeModalOpen] = useState(false);
@@ -5223,6 +5886,7 @@ export default function App() {
       const activeFilters = overrideFilters ?? filters;
       if (!queryText.trim() && seedTitles.length === 0) return;
       setLastAction('recommend');
+      resetShareState();
       refilterHook.clearError();
       const data = await recommendHook.run({
         text: queryText.trim(),
@@ -5233,7 +5897,7 @@ export default function App() {
         setResponse(data);
       }
     },
-    [queryText, seedTitles, filters, recommendHook, refilterHook]
+    [queryText, seedTitles, filters, recommendHook, refilterHook, resetShareState]
   );
 
   // Execute POST /refilter (auto-recovers via POST /recommend if container restarted)
@@ -5245,6 +5909,7 @@ export default function App() {
       if (!response?.intent_id) return;
 
       setLastAction('refilter');
+      resetShareState();
       recommendHook.clearError();
       const { data, expired } = await refilterHook.run({
         intent_id: response.intent_id,
@@ -5256,8 +5921,85 @@ export default function App() {
         await runRecommend(nextFilters);
       }
     },
-    [filters, response?.intent_id, refilterHook, recommendHook, queryText, seedTitles.length, runRecommend]
+    [
+      filters,
+      response?.intent_id,
+      refilterHook,
+      recommendHook,
+      queryText,
+      seedTitles.length,
+      runRecommend,
+      resetShareState,
+    ]
   );
+
+  // Create a server-frozen shareable snapshot (/s/<id>)
+  const handleShare = useCallback(async () => {
+    if (!response?.intent_id || sharing) return;
+    setSharing(true);
+    setShareError(null);
+    setShareStatus('idle');
+    try {
+      let created: ShareCreateResponse;
+      try {
+        created = await apiCreateSnapshot({
+          intent_id: response.intent_id,
+          filters,
+        });
+      } catch (err) {
+        const expired =
+          err instanceof ApiClientError &&
+          (err.status === 404 || err.code === 'INTENT_NOT_FOUND');
+        if (!expired || (!queryText.trim() && seedTitles.length === 0)) {
+          throw err;
+        }
+        const refreshed = await recommendHook.run({
+          text: queryText.trim(),
+          filters,
+          ...(seedTitles.length > 0 ? { seed_titles: seedTitles } : {}),
+        });
+        if (!refreshed?.intent_id) {
+          throw err;
+        }
+        setResponse(refreshed);
+        created = await apiCreateSnapshot({
+          intent_id: refreshed.intent_id,
+          filters,
+        });
+      }
+
+      const url = `${window.location.origin}/s/${created.id}`;
+      setSharedId(created.id);
+      setSharedUrl(url);
+      try {
+        await navigator.clipboard.writeText(url);
+        setShareStatus('copied');
+        window.setTimeout(() => setShareStatus('idle'), 2500);
+      } catch {
+        setShareStatus('idle');
+      }
+    } catch (err) {
+      setShareStatus('error');
+      setShareError(
+        err instanceof ApiClientError
+          ? err.message
+          : 'Could not create a share link right now. Please try again.'
+      );
+    } finally {
+      setSharing(false);
+    }
+  }, [response?.intent_id, sharing, filters, queryText, seedTitles, recommendHook]);
+
+  const handleCopySharedUrl = useCallback(async () => {
+    if (!sharedUrl) return;
+    try {
+      await navigator.clipboard.writeText(sharedUrl);
+      setShareStatus('copied');
+      window.setTimeout(() => setShareStatus('idle'), 2500);
+    } catch {
+      // Keep URL visible so user can copy manually
+    }
+  }, [sharedUrl]);
 
   // Handle 18+ toggle with localStorage age confirmation gate
   const handleToggleMature = useCallback(
@@ -5377,7 +6119,22 @@ export default function App() {
         }
       `}</style>
 
-      {page === 'requests' ? (
+      {page === 'snapshot' && snapshotId ? (
+        <SnapshotPage
+          snapshotId={snapshotId}
+          onNavigate={navigateTo}
+          onTryPrompt={(prompt) => {
+            if (prompt) setQueryText(prompt);
+            navigateTo('home');
+          }}
+          theme={theme}
+          onToggleTheme={toggleTheme}
+          loungeOpen={loungeOpen}
+          loungeTab={loungeTab}
+          hasUnreadUpdates={hasUnreadUpdates}
+          onToggleLounge={handleToggleLounge}
+        />
+      ) : page === 'requests' ? (
         <RequestsPage
           onNavigate={navigateTo}
           theme={theme}
@@ -5494,6 +6251,14 @@ export default function App() {
                     intent={response.intent}
                     latency={response.latency_ms}
                     total={response.total}
+                    onShare={handleShare}
+                    sharing={sharing}
+                    shareStatus={shareStatus}
+                    sharedUrl={sharedUrl}
+                    sharedId={sharedId}
+                    shareError={shareError}
+                    onCopySharedUrl={handleCopySharedUrl}
+                    onOpenSharedUrl={navigateToSnapshot}
                   />
 
                   {response.results.length > 0 ? (

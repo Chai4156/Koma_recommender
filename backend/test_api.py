@@ -17,6 +17,8 @@ try:
         comment_store,
         rate_limiter,
         request_store,
+        share_rate_limiter,
+        snapshot_store,
         state_store,
         update_store,
     )
@@ -31,6 +33,8 @@ except ImportError:
         comment_store,
         rate_limiter,
         request_store,
+        share_rate_limiter,
+        snapshot_store,
         state_store,
         update_store,
     )
@@ -314,10 +318,12 @@ def test_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     state_store.set_db_path(str(state_path))
     rate_limiter.reset()
     comment_rate_limiter.reset()
+    share_rate_limiter.reset()
     admin_rate_limiter.reset()
     comment_store.reset_cache()
     update_store.reset_cache()
     request_store.reset_cache()
+    snapshot_store.reset_cache()
 
     tax_data, slugs = router.load_taxonomy(str(tax_path))
     monkeypatch.setattr(router, "tax", tax_data)
@@ -1207,3 +1213,78 @@ def test_feature_requests_board_voting_and_admin_status(test_env, monkeypatch: p
         == 200
     )
     assert client.get("/requests").json() == {"requests": [], "total": 0}
+
+
+def test_share_snapshots_roundtrip_dedupe_and_404(test_env, monkeypatch: pytest.MonkeyPatch):
+    client: TestClient = test_env["client"]
+    call_counter = {"n": 0}
+
+    def fake_llm(_prompt: str) -> str:
+        call_counter["n"] += 1
+        return json.dumps(
+            {
+                "must_have_tags": ["action"],
+                "boost_tags": ["dungeon"],
+                "keywords": [],
+                "similar_to": [],
+                "format": "none",
+                "readable_only": False,
+                "mature_intent": False,
+                "negative_tags": ["harem"],
+                "already_read_titles": [],
+            }
+        )
+
+    monkeypatch.setattr(router, "call_llm", fake_llm)
+
+    r_rec = client.post("/recommend", json={"text": "action dungeon no harem"})
+    assert r_rec.status_code == 200
+    rec = r_rec.json()
+    assert call_counter["n"] == 1
+    assert "harem" in rec["intent"]["excluded"]
+
+    r_share_1 = client.post(
+        "/share",
+        json={"intent_id": rec["intent_id"], "filters": {"type": "all"}},
+    )
+    assert r_share_1.status_code == 201
+    s1 = r_share_1.json()
+    assert len(s1["id"]) == 12
+    # Creating a snapshot never calls Gemini
+    assert call_counter["n"] == 1
+
+    # Sharing identical intent + filters returns the same snapshot ID
+    r_share_2 = client.post(
+        "/share",
+        json={"intent_id": rec["intent_id"], "filters": {"type": "all"}},
+    )
+    assert r_share_2.status_code == 201
+    assert r_share_2.json()["id"] == s1["id"]
+
+    # Reading snapshot returns frozen payload with excluded tags intact
+    snapshot_store.reset_cache()
+    r_get = client.get(f"/share/{s1['id']}")
+    assert r_get.status_code == 200
+    snap = r_get.json()
+    assert snap["id"] == s1["id"]
+    assert snap["can_explore"] is True
+    assert "base_intent" not in snap
+    assert "harem" in snap["intent"]["excluded"]
+    assert [r["id"] for r in snap["results"]] == [r["id"] for r in rec["results"]]
+
+    # Live DB-only tab switching works from the saved base_intent without calling Gemini
+    r_explore = client.post(
+        f"/share/{s1['id']}/explore",
+        json={"filters": {"type": "manhwa"}},
+    )
+    assert r_explore.status_code == 200
+    exp = r_explore.json()
+    assert exp["latency_ms"]["llm"] == 0
+    assert call_counter["n"] == 1
+    assert all(r["type"] == "manhwa" for r in exp["results"])
+
+    # Unknown intent_id / malformed or missing snapshot_id return 404
+    assert client.post("/share", json={"intent_id": "doesnotexist"}).status_code == 404
+    assert client.get("/share/bad-id!").status_code == 404
+    assert client.get("/share/000000000000").status_code == 404
+    assert client.post("/share/000000000000/explore", json={"filters": {"type": "all"}}).status_code == 404
