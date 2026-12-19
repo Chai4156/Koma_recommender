@@ -910,6 +910,7 @@ def _execute_pipeline(
         "intent": {
             "must": eff_must,
             "boosts": eff_boosts,
+            "excluded": list(base_intent.get("negative_tags", [])),
             "keywords": list(base_intent.get("keywords", [])),
             "similar_to": combined_seeds,
             "format": out_fmt,

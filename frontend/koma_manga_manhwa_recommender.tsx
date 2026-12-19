@@ -44,6 +44,7 @@ export interface SeriesItem {
 export interface IntentSummary {
   must: string[];
   boosts: string[];
+  excluded?: string[];
   keywords: string[];
   similar_to: string[];
   format: SeriesFormatFilter | null;
@@ -2512,7 +2513,9 @@ interface IntentChipsProps {
 }
 
 const IntentChips: React.FC<IntentChipsProps> = ({ intent, latency, total }) => {
-  const hasChips = intent.must.length > 0 || intent.boosts.length > 0;
+  const excluded = intent.excluded ?? [];
+  const hasChips =
+    intent.must.length > 0 || intent.boosts.length > 0 || excluded.length > 0;
   if (!hasChips) return null;
 
   return (
@@ -2539,6 +2542,18 @@ const IntentChips: React.FC<IntentChipsProps> = ({ intent, latency, total }) => 
             className="inline-flex items-center rounded-full border border-[var(--border)] bg-[var(--surface)] px-2.5 py-0.5 text-xs font-medium text-[var(--ink-muted)]"
           >
             {tag}
+          </span>
+        ))}
+
+        {/* intent.excluded -> rose-tinted exclusion chips (read-only) */}
+        {excluded.map((tag) => (
+          <span
+            key={`excl-${tag}`}
+            title={`Excluded: ${tag}`}
+            aria-label={`Excluded: ${tag}`}
+            className="inline-flex items-center rounded-full border border-rose-500/35 bg-rose-500/10 px-2.5 py-0.5 text-xs font-medium text-rose-700 dark:text-rose-300"
+          >
+            no {tag}
           </span>
         ))}
       </div>

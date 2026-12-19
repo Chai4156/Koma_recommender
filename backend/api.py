@@ -217,6 +217,7 @@ class FeedbackRequest(BaseModel):
 class IntentOut(BaseModel):
     must: list[str]
     boosts: list[str]
+    excluded: list[str] = Field(default_factory=list)
     keywords: list[str]
     similar_to: list[str]
     format: Optional[str] = None
