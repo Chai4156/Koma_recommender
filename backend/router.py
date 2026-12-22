@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import math
@@ -308,22 +309,115 @@ class ModelLoadBalancer:
 model_balancer = ModelLoadBalancer()
 
 
+def get_llm_max_concurrency() -> int:
+    raw = os.environ.get("GEMINI_MAX_CONCURRENCY")
+    if raw is not None:
+        try:
+            return max(1, min(int(raw), 32))
+        except ValueError:
+            pass
+    return 4
+
+
+def get_llm_queue_timeout() -> float:
+    raw = os.environ.get("GEMINI_QUEUE_TIMEOUT_S")
+    if raw is not None:
+        try:
+            return max(0.0, min(float(raw), 5.0))
+        except ValueError:
+            pass
+    return 0.25
+
+
+class LLMConcurrencyGate:
+    """Bounded global concurrency gate + shared executor for Gemini calls."""
+
+    def __init__(self) -> None:
+        self._cond = threading.Condition()
+        self._in_flight = 0
+        self._executor: ThreadPoolExecutor | None = None
+        self._executor_workers = 0
+
+    def try_acquire(self, timeout_s: float = 0.0) -> bool:
+        deadline = time.monotonic() + max(0.0, timeout_s)
+        with self._cond:
+            while self._in_flight >= get_llm_max_concurrency():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                self._cond.wait(timeout=remaining)
+            self._in_flight += 1
+            return True
+
+    def release(self) -> None:
+        with self._cond:
+            if self._in_flight > 0:
+                self._in_flight -= 1
+            self._cond.notify()
+
+    def in_flight(self) -> int:
+        with self._cond:
+            return self._in_flight
+
+    def submit(self, fn: Callable[..., Any], *args: Any) -> Any:
+        cap = get_llm_max_concurrency()
+        with self._cond:
+            if self._executor is None or self._executor_workers < cap:
+                self._executor = ThreadPoolExecutor(
+                    max_workers=cap,
+                    thread_name_prefix="koma-llm",
+                )
+                self._executor_workers = cap
+            ex = self._executor
+        return ex.submit(fn, *args)
+
+    def reset(self) -> None:
+        with self._cond:
+            self._in_flight = 0
+            self._cond.notify_all()
+
+
+llm_gate = LLMConcurrencyGate()
+_inflight_lock = threading.Lock()
+_inflight_requests: dict[tuple[str, str, str], tuple[threading.Event, dict[str, Any]]] = {}
+
+
+def _run_gemini_guarded(model: str, user_text: str) -> str:
+    try:
+        return _call_gemini(model, user_text)
+    finally:
+        llm_gate.release()
+
+
 def call_llm(user_text: str) -> str | None:
-    """Hedged Gemini request ordered by least current load & health; returns JSON text or None."""
+    """Bounded hedged Gemini request; sheds load (returns None) when all slots are busy."""
     queue = model_balancer.select_order(MODELS)
     if not queue:
         return None
-    ex = ThreadPoolExecutor(max_workers=len(queue))
+    if not llm_gate.try_acquire(timeout_s=get_llm_queue_timeout()):
+        return None
+
     pending: dict[Any, str] = {}
     t0 = time.time()
 
-    def launch() -> None:
-        if queue:
-            m = queue.pop(0)
-            model_balancer.record_dispatch(m)
-            pending[ex.submit(_call_gemini, m, user_text)] = m
+    def launch(preacquired: bool = False) -> bool:
+        if not queue:
+            if preacquired:
+                llm_gate.release()
+            return False
+        if not preacquired and not llm_gate.try_acquire(timeout_s=0.0):
+            return False
+        m = queue.pop(0)
+        model_balancer.record_dispatch(m)
+        try:
+            fut = llm_gate.submit(_run_gemini_guarded, m, user_text)
+        except Exception:
+            llm_gate.release()
+            return False
+        pending[fut] = m
+        return True
 
-    launch()
+    launch(preacquired=True)
     while pending and time.time() - t0 < TOTAL_TIMEOUT_S:
         remaining = TOTAL_TIMEOUT_S - (time.time() - t0)
         done, _ = wait(
@@ -332,7 +426,8 @@ def call_llm(user_text: str) -> str | None:
             return_when=FIRST_COMPLETED,
         )
         if not done:
-            launch()
+            # Hedge only if a spare slot is immediately free; never starve waiting primaries.
+            launch(preacquired=False)
             continue
         for fut in done:
             model = pending.pop(fut)
@@ -340,14 +435,12 @@ def call_llm(user_text: str) -> str | None:
                 res = fut.result()
                 if res and res.strip():
                     model_balancer.record_success(model)
-                    ex.shutdown(wait=False, cancel_futures=True)
                     return res
                 model_balancer.record_error(model, RuntimeError("Empty LLM response"))
-                launch()
+                launch(preacquired=False)
             except Exception as exc:
                 model_balancer.record_error(model, exc)
-                launch()
-    ex.shutdown(wait=False, cancel_futures=True)
+                launch(preacquired=False)
     return None
 
 
@@ -560,18 +653,51 @@ def get_or_extract_intent(
     if not store.try_consume_gemini_quota(get_daily_cap()):
         return lexical_intent(user_text), True, 0
 
+    inflight_key = (store.db_path, PROMPT_VERSION, norm)
+    is_leader = False
+    with _inflight_lock:
+        existing = _inflight_requests.get(inflight_key)
+        if existing is None:
+            event = threading.Event()
+            box: dict[str, Any] = {}
+            _inflight_requests[inflight_key] = (event, box)
+            is_leader = True
+        else:
+            event, box = existing
+
+    if not is_leader:
+        if event.wait(timeout=TOTAL_TIMEOUT_S + 1.0) and "intent" in box:
+            return copy.deepcopy(box["intent"]), bool(box["degraded"]), 0
+        return lexical_intent(user_text), True, 0
+
     t0 = time.time()
-    caller = llm_caller or call_llm
-    raw = caller(user_text)
-    llm_ms = int(round((time.time() - t0) * 1000))
+    try:
+        caller = llm_caller or call_llm
+        raw = caller(user_text)
+        llm_ms = int(round((time.time() - t0) * 1000))
 
-    parsed = parse_intent(raw, user_text=user_text)
-    if parsed is None:
-        # Never cache LLM failures
-        return lexical_intent(user_text), True, llm_ms
+        parsed = parse_intent(raw, user_text=user_text)
+        if parsed is None:
+            # Never cache LLM failures
+            fallback = lexical_intent(user_text)
+            box["intent"] = copy.deepcopy(fallback)
+            box["degraded"] = True
+            return fallback, True, llm_ms
 
-    store.save_cached_intent(norm, PROMPT_VERSION, parsed)
-    return parsed, False, llm_ms
+        store.save_cached_intent(norm, PROMPT_VERSION, parsed)
+        box["intent"] = copy.deepcopy(parsed)
+        box["degraded"] = False
+        return parsed, False, llm_ms
+    except Exception:
+        llm_ms = int(round((time.time() - t0) * 1000))
+        fallback = lexical_intent(user_text)
+        box["intent"] = copy.deepcopy(fallback)
+        box["degraded"] = True
+        return fallback, True, llm_ms
+    finally:
+        with _inflight_lock:
+            _inflight_requests.pop(inflight_key, None)
+        event.set()
 
 
 # ---------- 4. Build the FTS5 query ----------

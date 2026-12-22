@@ -32,7 +32,7 @@ try:
         state_store,
         update_store,
     )
-    from .db import catalog_db
+    from .db import DatabaseBusyError, DatabaseTimeoutError, catalog_db
 except ImportError:
     import router
     from cache import (
@@ -46,7 +46,7 @@ except ImportError:
         state_store,
         update_store,
     )
-    from db import catalog_db
+    from db import DatabaseBusyError, DatabaseTimeoutError, catalog_db
 
 ALLOWED_GIF_HOSTS = {
     "media.tenor.com",
@@ -160,11 +160,18 @@ def _search_gifs_provider(query: str, limit: int) -> dict[str, Any]:
 
 
 class APIError(Exception):
-    def __init__(self, status_code: int, code: str, message: str) -> None:
+    def __init__(
+        self,
+        status_code: int,
+        code: str,
+        message: str,
+        headers: Optional[dict[str, str]] = None,
+    ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.code = code
         self.message = message
+        self.headers = headers
 
 
 # ---------- Pydantic Request & Response Models ----------
@@ -548,6 +555,7 @@ def create_app() -> FastAPI:
         allow_credentials=("*" not in origins),
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=["Retry-After"],
     )
 
     @application.exception_handler(APIError)
@@ -555,6 +563,23 @@ def create_app() -> FastAPI:
         return JSONResponse(
             status_code=exc.status_code,
             content={"error": {"code": exc.code, "message": exc.message}},
+            headers=exc.headers,
+        )
+
+    @application.exception_handler(DatabaseBusyError)
+    async def db_busy_handler(_request: Request, exc: DatabaseBusyError) -> JSONResponse:
+        return JSONResponse(
+            status_code=503,
+            content={"error": {"code": "SERVICE_BUSY", "message": str(exc)}},
+            headers={"Retry-After": "2"},
+        )
+
+    @application.exception_handler(DatabaseTimeoutError)
+    async def db_timeout_handler(_request: Request, exc: DatabaseTimeoutError) -> JSONResponse:
+        return JSONResponse(
+            status_code=503,
+            content={"error": {"code": "QUERY_TIMEOUT", "message": str(exc)}},
+            headers={"Retry-After": "3"},
         )
 
     @application.exception_handler(RequestValidationError)
@@ -596,38 +621,46 @@ def create_app() -> FastAPI:
 
     def enforce_rate_limit(request: Request) -> None:
         ip = _client_ip(request)
-        if not rate_limiter.allow(ip):
+        allowed, retry_after = rate_limiter.check(ip)
+        if not allowed:
             raise APIError(
                 status_code=429,
                 code="RATE_LIMITED",
-                message="Per-IP request limit exceeded. Please try again later.",
+                message=f"Per-IP request limit exceeded. Please try again in {retry_after}s.",
+                headers={"Retry-After": str(retry_after)},
             )
 
     def enforce_comment_rate_limit(request: Request) -> None:
         ip = _client_ip(request)
-        if not comment_rate_limiter.allow(ip):
+        allowed, retry_after = comment_rate_limiter.check(ip)
+        if not allowed:
             raise APIError(
                 status_code=429,
                 code="RATE_LIMITED",
-                message="Too many comments posted too quickly. Please wait a minute and try again.",
+                message=f"Too many comments posted too quickly. Please wait {retry_after}s and try again.",
+                headers={"Retry-After": str(retry_after)},
             )
 
     def enforce_share_rate_limit(request: Request) -> None:
         ip = _client_ip(request)
-        if not share_rate_limiter.allow(ip):
+        allowed, retry_after = share_rate_limiter.check(ip)
+        if not allowed:
             raise APIError(
                 status_code=429,
                 code="RATE_LIMITED",
-                message="Too many share links created too quickly. Please wait a minute and try again.",
+                message=f"Too many share links created too quickly. Please wait {retry_after}s and try again.",
+                headers={"Retry-After": str(retry_after)},
             )
 
     def require_admin_key(request: Request) -> None:
         ip = _client_ip(request)
-        if not admin_rate_limiter.allow(ip):
+        allowed, retry_after = admin_rate_limiter.check(ip)
+        if not allowed:
             raise APIError(
                 status_code=429,
                 code="RATE_LIMITED",
-                message="Too many admin attempts. Please wait a minute.",
+                message=f"Too many admin attempts. Please wait {retry_after}s.",
+                headers={"Retry-After": str(retry_after)},
             )
         expected = os.environ.get("ADMIN_KEY", "").strip()
         if not expected:

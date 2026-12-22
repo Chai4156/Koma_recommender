@@ -22,7 +22,7 @@ try:
         state_store,
         update_store,
     )
-    from .db import catalog_db
+    from .db import DatabaseBusyError, DatabaseTimeoutError, catalog_db
 except ImportError:
     import api
     import build_db
@@ -38,7 +38,7 @@ except ImportError:
         state_store,
         update_store,
     )
-    from db import catalog_db
+    from db import DatabaseBusyError, DatabaseTimeoutError, catalog_db
 
 
 def _make_record(
@@ -324,6 +324,7 @@ def test_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     update_store.reset_cache()
     request_store.reset_cache()
     snapshot_store.reset_cache()
+    router.llm_gate.reset()
 
     tax_data, slugs = router.load_taxonomy(str(tax_path))
     monkeypatch.setattr(router, "tax", tax_data)
@@ -1288,3 +1289,99 @@ def test_share_snapshots_roundtrip_dedupe_and_404(test_env, monkeypatch: pytest.
     assert client.get("/share/bad-id!").status_code == 404
     assert client.get("/share/000000000000").status_code == 404
     assert client.post("/share/000000000000/explore", json={"filters": {"type": "all"}}).status_code == 404
+
+
+def test_backpressure_limits_singleflight_and_503(test_env, monkeypatch: pytest.MonkeyPatch):
+    import threading
+    import time
+
+    client: TestClient = test_env["client"]
+
+    # 1. RateLimiter returns Retry-After header and stays bounded by max_keys
+    monkeypatch.setenv("RATE_LIMIT_PER_MIN", "1")
+    monkeypatch.setenv("RATE_LIMIT_MAX_KEYS", "3")
+    rate_limiter.reset()
+    for i in range(5):
+        rate_limiter.allow(f"198.51.100.{i}")
+    assert rate_limiter.tracked_keys() <= 3
+    rate_limiter.reset()
+    assert client.get("/comments").status_code == 200
+    r_429 = client.get("/comments")
+    assert r_429.status_code == 429
+    assert int(r_429.headers.get("Retry-After", "0")) >= 1
+    monkeypatch.setenv("RATE_LIMIT_PER_MIN", "100")
+    rate_limiter.reset()
+
+    # 2. Single-flight coalesces concurrent identical cold prompts into 1 LLM call
+    call_counter = {"n": 0}
+    counter_lock = threading.Lock()
+    release_evt = threading.Event()
+
+    def slow_llm(_prompt: str) -> str:
+        with counter_lock:
+            call_counter["n"] += 1
+        release_evt.wait(timeout=1.0)
+        return json.dumps(
+            {
+                "must_have_tags": ["action"],
+                "boost_tags": ["dungeon"],
+                "keywords": [],
+                "similar_to": [],
+                "format": "none",
+                "readable_only": False,
+                "mature_intent": False,
+                "negative_tags": [],
+                "already_read_titles": [],
+            }
+        )
+
+    results: list[tuple[dict, bool, int]] = []
+    res_lock = threading.Lock()
+
+    def worker() -> None:
+        out = router.get_or_extract_intent(
+            "unique singleflight dungeon test",
+            store=state_store,
+            llm_caller=slow_llm,
+        )
+        with res_lock:
+            results.append(out)
+
+    threads = [threading.Thread(target=worker) for _ in range(4)]
+    for t in threads:
+        t.start()
+    time.sleep(0.05)
+    release_evt.set()
+    for t in threads:
+        t.join(timeout=3.0)
+    assert len(results) == 4
+    assert call_counter["n"] == 1
+    assert all(degraded is False for _, degraded, _ in results)
+
+    # 3. LLM concurrency gate sheds load cleanly when saturated
+    monkeypatch.setenv("GEMINI_MAX_CONCURRENCY", "1")
+    monkeypatch.setenv("GEMINI_QUEUE_TIMEOUT_S", "0.0")
+    assert router.llm_gate.try_acquire(0.0) is True
+    try:
+        assert router.call_llm("action dungeon") is None
+    finally:
+        router.llm_gate.release()
+
+    # 4. DB busy & timeout errors map to 503 with Retry-After header
+    def raise_busy(*_args, **_kwargs):
+        raise DatabaseBusyError("Search engine is busy.")
+
+    def raise_timeout(*_args, **_kwargs):
+        raise DatabaseTimeoutError("Search timed out.")
+
+    monkeypatch.setattr(catalog_db, "fetch_candidates", raise_busy)
+    r_busy = client.post("/recommend", json={"text": "unique singleflight dungeon test"})
+    assert r_busy.status_code == 503
+    assert r_busy.json()["error"]["code"] == "SERVICE_BUSY"
+    assert r_busy.headers.get("Retry-After") == "2"
+
+    monkeypatch.setattr(catalog_db, "fetch_candidates", raise_timeout)
+    r_to = client.post("/recommend", json={"text": "unique singleflight dungeon test"})
+    assert r_to.status_code == 503
+    assert r_to.json()["error"]["code"] == "QUERY_TIMEOUT"
+    assert r_to.headers.get("Retry-After") == "3"

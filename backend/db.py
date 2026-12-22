@@ -7,6 +7,7 @@ import os
 import re
 import sqlite3
 import threading
+import time
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
@@ -72,6 +73,63 @@ class SchemaCaps:
     has_type_flags: bool
 
 
+class DatabaseBusyError(RuntimeError):
+    """Raised when all SQLite query slots are saturated past the queue timeout."""
+
+
+class DatabaseTimeoutError(RuntimeError):
+    """Raised when a single SQLite FTS5 query exceeds the execution deadline."""
+
+
+def _get_env_int(name: str, default: int, lo: int, hi: int) -> int:
+    raw = os.environ.get(name)
+    if raw is not None:
+        try:
+            return max(lo, min(int(raw), hi))
+        except ValueError:
+            pass
+    return default
+
+
+def _get_env_float(name: str, default: float, lo: float, hi: float) -> float:
+    raw = os.environ.get(name)
+    if raw is not None:
+        try:
+            return max(lo, min(float(raw), hi))
+        except ValueError:
+            pass
+    return default
+
+
+class _QuerySlotGate:
+    """Dynamic condition-based concurrency limiter for SQLite read queries."""
+
+    def __init__(self) -> None:
+        self._cond = threading.Condition()
+        self._in_flight = 0
+
+    def acquire(self, max_slots: int, timeout_s: float) -> bool:
+        deadline = time.monotonic() + max(0.0, timeout_s)
+        with self._cond:
+            while self._in_flight >= max_slots:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                self._cond.wait(timeout=remaining)
+            self._in_flight += 1
+            return True
+
+    def release(self) -> None:
+        with self._cond:
+            if self._in_flight > 0:
+                self._in_flight -= 1
+            self._cond.notify()
+
+    def in_flight(self) -> int:
+        with self._cond:
+            return self._in_flight
+
+
 class CatalogDB:
     """Thread-safe reader for catalog_v1.sqlite with backward-compatible schema detection."""
 
@@ -80,6 +138,7 @@ class CatalogDB:
         self._local = threading.local()
         self._caps_lock = threading.Lock()
         self._caps_cache: dict[str, SchemaCaps] = {}
+        self._query_gate = _QuerySlotGate()
 
     @property
     def db_path(self) -> str:
@@ -417,49 +476,78 @@ class CatalogDB:
         rating_weight: float = 1.0,
         exclude_ids: set[int] | None = None,
     ) -> tuple[list[tuple[Any, ...]], int]:
-        """Execute FTS5 search with server-side filters and return (rows, total_matching)."""
-        con = self.get_connection()
-        caps = self.get_caps()
-        it = intent or {}
+        """Execute FTS5 search with bounded concurrency, query deadline, and server-side filters."""
+        max_conc = _get_env_int("DB_MAX_CONCURRENCY", 6, 1, 64)
+        queue_timeout_s = _get_env_float("DB_QUEUE_TIMEOUT_S", 2.0, 0.0, 15.0)
+        query_timeout_s = _get_env_float("DB_QUERY_TIMEOUT_S", 8.0, 0.05, 30.0)
 
-        sql_where, sql_params = self._sql_filter_clause(filters, it, exclude_ids)
-        cr_select = "COALESCE(m.content_rating, 'safe')" if caps.has_content_rating else "'safe'"
+        if not self._query_gate.acquire(max_conc, queue_timeout_s):
+            raise DatabaseBusyError("Search engine is busy. Please try again shortly.")
 
-        if caps.has_title_alternates:
-            bm25_expr = "bm25(manga_search, 1.0, 0.0, 10.0, ?, 0.0)"
-        else:
-            bm25_expr = "bm25(manga_search, 1.0, 10.0, ?, 0.0)"
+        con: sqlite3.Connection | None = None
+        try:
+            con = self.get_connection()
+            caps = self.get_caps()
+            it = intent or {}
 
-        count_row = con.execute(
-            f"""
-            SELECT COUNT(*)
-            FROM manga_search s
-            CROSS JOIN manga_metadata m ON m.id = s.rowid
-            WHERE manga_search MATCH ? AND {sql_where}
-            """,
-            [fts_query, *sql_params],
-        ).fetchone()
-        total = int(count_row[0]) if count_row else 0
+            sql_where, sql_params = self._sql_filter_clause(filters, it, exclude_ids)
+            cr_select = "COALESCE(m.content_rating, 'safe')" if caps.has_content_rating else "'safe'"
 
-        if total == 0:
-            return [], 0
+            if caps.has_title_alternates:
+                bm25_expr = "bm25(manga_search, 1.0, 0.0, 10.0, ?, 0.0)"
+            else:
+                bm25_expr = "bm25(manga_search, 1.0, 10.0, ?, 0.0)"
 
-        rows = con.execute(
-            f"""
-            SELECT m.id, m.title, m.type, m.status, m.year, m.format, m.readability,
-                   m.rating_filled, m.pop_global, m.tags, m.description,
-                   {bm25_expr} AS score,
-                   m.rating, m.cover, m.readable, {cr_select}
-            FROM manga_search s
-            CROSS JOIN manga_metadata m ON m.id = s.rowid
-            WHERE manga_search MATCH ? AND {sql_where}
-            ORDER BY score - (m.rating_filled / 100.0) * ?
-            LIMIT ?
-            """,
-            [synopsis_weight, fts_query, *sql_params, rating_weight, limit],
-        ).fetchall()
+            deadline = time.monotonic() + query_timeout_s
 
-        return rows, total
+            def _check_deadline() -> int:
+                return 1 if time.monotonic() >= deadline else 0
+
+            con.set_progress_handler(_check_deadline, 10000)
+
+            count_row = con.execute(
+                f"""
+                SELECT COUNT(*)
+                FROM manga_search s
+                CROSS JOIN manga_metadata m ON m.id = s.rowid
+                WHERE manga_search MATCH ? AND {sql_where}
+                """,
+                [fts_query, *sql_params],
+            ).fetchone()
+            total = int(count_row[0]) if count_row else 0
+
+            if total == 0:
+                return [], 0
+
+            rows = con.execute(
+                f"""
+                SELECT m.id, m.title, m.type, m.status, m.year, m.format, m.readability,
+                       m.rating_filled, m.pop_global, m.tags, m.description,
+                       {bm25_expr} AS score,
+                       m.rating, m.cover, m.readable, {cr_select}
+                FROM manga_search s
+                CROSS JOIN manga_metadata m ON m.id = s.rowid
+                WHERE manga_search MATCH ? AND {sql_where}
+                ORDER BY score - (m.rating_filled / 100.0) * ?
+                LIMIT ?
+                """,
+                [synopsis_weight, fts_query, *sql_params, rating_weight, limit],
+            ).fetchall()
+
+            return rows, total
+        except sqlite3.OperationalError as exc:
+            if "interrupted" in str(exc).lower():
+                raise DatabaseTimeoutError(
+                    "Search took too long under current load. Try narrowing your prompt or selecting Manga/Manhwa/Manhua."
+                ) from exc
+            raise
+        finally:
+            if con is not None:
+                try:
+                    con.set_progress_handler(None, 0)
+                except sqlite3.Error:
+                    pass
+            self._query_gate.release()
 
     def get_record_count(self) -> int:
         con = self.get_connection()

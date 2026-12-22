@@ -247,19 +247,27 @@ export interface ApiErrorPayload {
   };
 }
 
-export type AppErrorKind = 'rate_limit' | 'network' | 'server';
+export type AppErrorKind = 'rate_limit' | 'busy' | 'network' | 'server';
 
 export class ApiClientError extends Error {
   public readonly status: number;
   public readonly code: string;
   public readonly kind: AppErrorKind;
+  public readonly retryAfterSeconds?: number;
 
-  constructor(message: string, status: number, code: string, kind: AppErrorKind) {
+  constructor(
+    message: string,
+    status: number,
+    code: string,
+    kind: AppErrorKind,
+    retryAfterSeconds?: number
+  ) {
     super(message);
     this.name = 'ApiClientError';
     this.status = status;
     this.code = code;
     this.kind = kind;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 }
 
@@ -995,15 +1003,34 @@ async function parseErrorResponse(res: Response): Promise<ApiClientError> {
     // Response was not JSON
   }
 
+  const rawRetryAfter = res.headers.get('Retry-After');
+  let retryAfterSeconds: number | undefined;
+  if (rawRetryAfter) {
+    const parsed = Number.parseInt(rawRetryAfter.trim(), 10);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      retryAfterSeconds = Math.min(parsed, 120);
+    }
+  }
+
   if (res.status === 429) {
     return new ApiClientError(
       message || 'You have sent too many searches in a short time. Please wait a moment and try again.',
       429,
       code,
-      'rate_limit'
+      'rate_limit',
+      retryAfterSeconds
     );
   }
-  return new ApiClientError(message, res.status, code, 'server');
+  if (res.status === 503) {
+    return new ApiClientError(
+      message || 'Server is busy right now. Please wait a moment and try again.',
+      503,
+      code,
+      'busy',
+      retryAfterSeconds ?? 2
+    );
+  }
+  return new ApiClientError(message, res.status, code, 'server', retryAfterSeconds);
 }
 
 async function requestJson<TRes>(path: string, init: RequestInit): Promise<TRes> {
@@ -2839,9 +2866,30 @@ const NoticeBanners: React.FC<NoticeBannersProps> = ({
   notFoundTitles,
   skippedTitles,
 }) => {
+  const [cooldown, setCooldown] = useState(0);
+
+  useEffect(() => {
+    const secs = error?.retryAfterSeconds ?? 0;
+    if (!error || secs <= 0) {
+      setCooldown(0);
+      return;
+    }
+    setCooldown(secs);
+    const id = window.setInterval(() => {
+      setCooldown((prev) => {
+        if (prev <= 1) {
+          window.clearInterval(id);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [error]);
+
   return (
     <div className="space-y-2.5">
-      {/* Error state (429 rate limit, network error, or server error) */}
+      {/* Error state (429 rate limit, 503 busy, network error, or server error) */}
       {error && (
         <div
           role="alert"
@@ -2853,6 +2901,8 @@ const NoticeBanners: React.FC<NoticeBannersProps> = ({
               <p className="font-semibold">
                 {error.kind === 'rate_limit'
                   ? 'Rate limit reached (429)'
+                  : error.kind === 'busy'
+                  ? 'Server is busy (503)'
                   : error.kind === 'network'
                   ? 'Connection error'
                   : 'Request failed'}
@@ -2862,10 +2912,11 @@ const NoticeBanners: React.FC<NoticeBannersProps> = ({
           </div>
           <button
             type="button"
+            disabled={cooldown > 0}
             onClick={onRetry}
-            className="self-start sm:self-center shrink-0 rounded-lg bg-rose-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-500 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
+            className="self-start sm:self-center shrink-0 rounded-lg bg-rose-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-55 disabled:cursor-not-allowed transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
           >
-            Retry
+            {cooldown > 0 ? `Retry (${cooldown}s)` : 'Retry'}
           </button>
         </div>
       )}

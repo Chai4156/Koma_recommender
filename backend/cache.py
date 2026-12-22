@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import sqlite3
 import threading
@@ -1477,13 +1478,20 @@ class SnapshotStore(_FirestoreCachedStore):
 
 
 class RateLimiter:
-    """Thread-safe sliding-window per-IP rate limiter."""
+    """Thread-safe, memory-bounded sliding-window per-IP rate limiter."""
 
-    def __init__(self, default_per_min: int = 20, env_var: str = "RATE_LIMIT_PER_MIN") -> None:
+    def __init__(
+        self,
+        default_per_min: int = 20,
+        env_var: str = "RATE_LIMIT_PER_MIN",
+        max_keys: int = 5000,
+    ) -> None:
         self._default_per_min = default_per_min
         self._env_var = env_var
+        self._default_max_keys = max_keys
         self._lock = threading.Lock()
-        self._hits: dict[str, deque[float]] = defaultdict(deque)
+        self._hits: dict[str, deque[float]] = {}
+        self._calls_since_prune = 0
 
     def max_per_min(self) -> int:
         raw = os.environ.get(self._env_var)
@@ -1494,22 +1502,72 @@ class RateLimiter:
                 pass
         return self._default_per_min
 
-    def allow(self, key: str) -> bool:
+    def max_keys(self) -> int:
+        raw = os.environ.get("RATE_LIMIT_MAX_KEYS")
+        if raw is not None:
+            try:
+                return max(1, int(raw))
+            except ValueError:
+                pass
+        return self._default_max_keys
+
+    def _prune_stale_locked(self, cutoff: float) -> None:
+        stale_keys = []
+        for ip, dq in self._hits.items():
+            while dq and dq[0] <= cutoff:
+                dq.popleft()
+            if not dq:
+                stale_keys.append(ip)
+        for ip in stale_keys:
+            self._hits.pop(ip, None)
+
+    def check(self, key: str) -> tuple[bool, int]:
+        """Return (allowed, retry_after_seconds)."""
         limit = self.max_per_min()
+        cap = self.max_keys()
         now = time.monotonic()
         cutoff = now - 60.0
         with self._lock:
-            dq = self._hits[key]
-            while dq and dq[0] <= cutoff:
-                dq.popleft()
+            self._calls_since_prune += 1
+            if self._calls_since_prune >= 256 or (
+                key not in self._hits and len(self._hits) >= cap
+            ):
+                self._prune_stale_locked(cutoff)
+                self._calls_since_prune = 0
+
+            dq = self._hits.get(key)
+            if dq is None:
+                if len(self._hits) >= cap:
+                    # Evict the IP with the oldest most-recent hit to bound memory strictly.
+                    oldest_key = min(
+                        self._hits,
+                        key=lambda k: self._hits[k][-1] if self._hits[k] else 0.0,
+                    )
+                    self._hits.pop(oldest_key, None)
+                dq = deque()
+                self._hits[key] = dq
+            else:
+                while dq and dq[0] <= cutoff:
+                    dq.popleft()
+
             if len(dq) >= limit:
-                return False
+                retry_after = max(1, int(math.ceil(dq[0] + 60.0 - now)))
+                return False, retry_after
             dq.append(now)
-            return True
+            return True, 0
+
+    def allow(self, key: str) -> bool:
+        allowed, _retry_after = self.check(key)
+        return allowed
+
+    def tracked_keys(self) -> int:
+        with self._lock:
+            return len(self._hits)
 
     def reset(self) -> None:
         with self._lock:
             self._hits.clear()
+            self._calls_since_prune = 0
 
 
 state_store = StateStore()
