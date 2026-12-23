@@ -5771,17 +5771,76 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    document.title =
-      page === 'snapshot'
-        ? 'Shared recommendations — Koma'
-        : page === 'requests'
-        ? 'Feature Requests & Feedback — Koma'
-        : page === 'community'
-        ? 'Community — Koma Manga & Manhwa Guide'
-        : page === 'faqs'
-        ? 'FAQs — Koma Manga & Manhwa Guide'
-        : 'Koma — Manga & Manhwa Guide';
-  }, [page]);
+    const SITE_ORIGIN = 'https://komarec.netlify.app';
+    const metaByPage: Record<
+      AppPage,
+      { title: string; description: string; robots: string; path: string }
+    > = {
+      home: {
+        title: 'Koma — Manga, Manhwa & Manhua Recommender (180k+ Titles, No Login)',
+        description:
+          'Describe a trope, mood, or plot twist and find real manga, manhwa, and manhua from 180,000+ titles. Grounded search with exclusions, instant filters, and no login.',
+        robots: 'index, follow',
+        path: '/',
+      },
+      faqs: {
+        title: 'FAQs — Koma Manga, Manhwa & Manhua Recommender',
+        description:
+          'Answers on how Koma searches 180,000+ manga, manhwa, and manhua titles, handles exclusions, privacy, data sources, and rate limits.',
+        robots: 'index, follow',
+        path: '/faqs',
+      },
+      requests: {
+        title: 'Feature Requests & Feedback — Koma',
+        description:
+          'Upvote feature ideas, report bugs, and suggest recommendation improvements for Koma.',
+        robots: 'noindex, follow',
+        path: '/requests',
+      },
+      community: {
+        title: 'Community — Koma Manga & Manhwa Guide',
+        description: 'Chat with fellow manga, manhwa, and manhua readers on Koma.',
+        robots: 'noindex, follow',
+        path: '/community',
+      },
+      snapshot: {
+        title: 'Shared recommendations — Koma',
+        description: 'A shared snapshot of manga, manhwa, and manhua recommendations from Koma.',
+        robots: 'noindex, nofollow',
+        path: snapshotId ? `/s/${snapshotId}` : '/s/',
+      },
+    };
+
+    const meta = metaByPage[page];
+    const canonicalUrl = `${SITE_ORIGIN}${meta.path}`;
+    document.title = meta.title;
+
+    const upsertMeta = (attr: 'name' | 'property', key: string, content: string) => {
+      let el = document.head.querySelector(`meta[${attr}="${key}"]`);
+      if (!el) {
+        el = document.createElement('meta');
+        el.setAttribute(attr, key);
+        document.head.appendChild(el);
+      }
+      el.setAttribute('content', content);
+    };
+
+    upsertMeta('name', 'description', meta.description);
+    upsertMeta('name', 'robots', meta.robots);
+    upsertMeta('property', 'og:title', meta.title);
+    upsertMeta('property', 'og:description', meta.description);
+    upsertMeta('property', 'og:url', canonicalUrl);
+    upsertMeta('name', 'twitter:title', meta.title);
+    upsertMeta('name', 'twitter:description', meta.description);
+
+    let canonicalEl = document.head.querySelector('link[rel="canonical"]');
+    if (!canonicalEl) {
+      canonicalEl = document.createElement('link');
+      canonicalEl.setAttribute('rel', 'canonical');
+      document.head.appendChild(canonicalEl);
+    }
+    canonicalEl.setAttribute('href', canonicalUrl);
+  }, [page, snapshotId]);
 
   const navigateTo = useCallback((target: AppPage) => {
     const nextPath =
