@@ -135,6 +135,8 @@ Rules:
 - mature_intent: true only if the reader explicitly asks for smut, explicit, sexual or 18+ content. Otherwise false.
 - negative_tags: 0-5 tags from the allowed list to strictly avoid if the reader asks to exclude certain tropes, character archetypes, or genres (for example "no harem", "no BL", "without romance", "no overpowered", "no weak leads"). Never put negative constraints in must_have_tags or boost_tags.
 - Power progression & capability requests: if a reader asks for "valid power scaling", "earned strength", "balanced progression", or "no weak leads" without "overpowered" characters, map the positive goal to capability/progression tags in the allowed list (such as hard_working_protagonist, smart_protagonist, strong_protagonist, determined_protagonist, weak_to_strong) and put excluded power extremes (overpowered_protagonist, overpowered_male_lead, protagonist_strong_from_the_start, weak_male_lead) in negative_tags.
+- Dual / two-protagonist requests ("dual protagonist", "two protagonists", "2 person protagonist", "two leads", "two MCs", "co-protagonists", "duo"): there is no exact dual-protagonist tag in the catalog. Put gender-neutral proxy tags (alternating_pov, multiple_povs, partners, ensemble_cast) in boost_tags rather than must_have_tags, and optionally add concrete synopsis keywords like "duo" or "partners". Only add non_bl_with_two_male_leads or bromance when the reader asks for two male leads, male duo, bromance, or non-BL male leads. Use twins, siblings, brothers, or sisters only when the reader implies family/twins.
+- Missing exact tags (general rule): if the reader asks for a concept that has no exact tag in the allowed list, never invent a tag slug and never drop the core idea. Instead, put 2-4 closest proxy tags from the allowed list in boost_tags and 1-2 concrete words that actually appear in synopses in keywords.
 - already_read_titles: list of series titles mentioned in the request that the reader explicitly asked to exclude or already finished without wanting recommendations based on them. Copy ONLY titles the user typed.
 - Community terms: "regression", "regressor" or "returner" means the hero goes back in time with their memories. Use time_rewind as the must-have tag, and put any allowed tag with "regress" in its name (regressor_protagonist, regressed_male_lead, regressed_female_lead) in boost_tags. NEVER use age_regression for this: it means a character becoming younger in body, which is a different trope.
 - "Isekai" means transported to another world. "MC" means main character. "Dungeon", "hunter" and "system" are usually game-style power stories.
@@ -533,6 +535,16 @@ META_FALLBACK_STOPWORDS = STOPWORDS | {
     "leads",
     "character",
     "characters",
+    "protagonist",
+    "protagonists",
+    "person",
+    "people",
+    "based",
+    "story",
+    "stories",
+    "dual",
+    "double",
+    "main",
     "title",
     "titles",
     "recommend",
@@ -549,11 +561,30 @@ META_FALLBACK_STOPWORDS = STOPWORDS | {
 }
 
 
+_DUAL_PROTAG_RE = re.compile(
+    r"\b(?:"
+    r"dual[\s_-]*protagonists?|co[\s_-]*protagonists?|co[\s_-]*leads?|"
+    r"(?:two|2)[\s_-]*(?:person|people|character|main|co)?[\s_-]*(?:protagonists?|leads?|mcs?|main\s+characters?)|"
+    r"two[\s_-]*(?:male|female)[\s_-]*(?:protagonists?|leads?|mcs?)|"
+    r"(?:2|two)[\s_-]*male[\s_-]*leads?|"
+    r"protagonist[\s_-]*duo|"
+    r"\bduo\b"
+    r")",
+    re.I,
+)
+
+_MALE_DUO_RE = re.compile(
+    r"\b(?:(?:two|2)[\s_-]*(?:male|guy|boy)[\s_-]*(?:protagonists?|leads?|mcs?|main\s+characters?)|male[\s_-]*duo|bromance|non[\s_-]*bl[\s_-]*with[\s_-]*two[\s_-]*male[\s_-]*leads?)\b",
+    re.I,
+)
+
+
 def lexical_intent(user_text: str) -> dict[str, Any]:
     """No-LLM fallback: stopword-filtered words plus deterministic constraint extraction."""
     raw_text = user_text or ""
     neg: list[str] = []
     boost: list[str] = []
+    extra_kws: list[str] = []
 
     def add_neg(*slugs: str) -> None:
         for t in slugs:
@@ -565,7 +596,12 @@ def lexical_intent(user_text: str) -> dict[str, Any]:
             if t in SLUGS and t not in boost:
                 boost.append(t)
 
-    if re.search(r"\bno\s+bl\b|\bwithout\s+bl\b|\bnot?\s+bl\b", raw_text, re.I):
+    def add_kw(*terms: str) -> None:
+        for term in terms:
+            if term and term not in extra_kws:
+                extra_kws.append(term)
+
+    if re.search(r"\bno\s+bl\b|\bnon[- ]bl\b|\bwithout\s+bl\b|\bnot?\s+bl\b", raw_text, re.I):
         add_neg("boys_love", "boys_love_subtext")
     if re.search(r"\bno\s+harem\b|\bnon[- ]harem\b|\bwithout\s+harem\b", raw_text, re.I):
         add_neg("harem", "female_harem", "male_harem", "reverse_harem")
@@ -589,6 +625,13 @@ def lexical_intent(user_text: str) -> dict[str, Any]:
     if re.search(r"\bpower\s*scaling\b|\bearned\s+(?:power|strength)\b", raw_text, re.I):
         add_boost("hard_working_protagonist", "strong_protagonist", "smart_protagonist")
 
+    has_male_duo = bool(_MALE_DUO_RE.search(raw_text))
+    if _DUAL_PROTAG_RE.search(raw_text) or has_male_duo:
+        if has_male_duo:
+            add_boost("non_bl_with_two_male_leads", "bromance")
+        add_boost("alternating_pov", "multiple_povs", "partners", "ensemble_cast")
+        add_kw("duo", "partners")
+
     # Strip negated phrases ("no X", "without X", "not X") before extracting synopsis keywords
     cleaned_for_kw = re.sub(
         r"\b(?:no|without|not|avoid)\s+[a-z0-9_-]+(?:\s+[a-z0-9_-]+)?",
@@ -601,9 +644,9 @@ def lexical_intent(user_text: str) -> dict[str, Any]:
         if w not in META_FALLBACK_STOPWORDS
     ]
 
-    # Deduplicate words preserving order
+    # Deduplicate words preserving order, prioritizing structured proxy keywords
     kws: list[str] = []
-    for w in words:
+    for w in [*extra_kws, *words]:
         if w not in kws:
             kws.append(w)
         if len(kws) >= 5:
