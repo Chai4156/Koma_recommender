@@ -1385,3 +1385,38 @@ def test_backpressure_limits_singleflight_and_503(test_env, monkeypatch: pytest.
     assert r_to.status_code == 503
     assert r_to.json()["error"]["code"] == "QUERY_TIMEOUT"
     assert r_to.headers.get("Retry-After") == "3"
+
+
+def test_dual_protagonist_proxy_routing_and_stopwords(test_env):
+    li_generic = router.lexical_intent("2 person protagonist based stories")
+    assert "alternating_pov" in li_generic["boost"]
+    assert "multiple_povs" in li_generic["boost"]
+    assert "partners" in li_generic["boost"]
+    assert "ensemble_cast" in li_generic["boost"]
+    assert "non_bl_with_two_male_leads" not in li_generic["boost"]
+    assert "duo" in li_generic["keywords"]
+    assert "person" not in li_generic["keywords"]
+    assert "protagonist" not in li_generic["keywords"]
+    assert "stories" not in li_generic["keywords"]
+
+    li_male = router.lexical_intent("non-bl action with two male leads")
+    assert "non_bl_with_two_male_leads" in li_male["boost"]
+    assert "bromance" in li_male["boost"]
+    assert "boys_love" in li_male["negative_tags"]
+
+
+def test_completed_only_filter_clause(test_env):
+    sql_on, params_on = catalog_db._sql_filter_clause(
+        {"type": "all", "completed_only": True},
+        {},
+        None,
+    )
+    assert "LOWER(COALESCE(m.status, '')) = 'completed'" in sql_on
+    assert "safe" in params_on
+
+    sql_off, _params_off = catalog_db._sql_filter_clause(
+        {"type": "all", "completed_only": False},
+        {},
+        None,
+    )
+    assert "m.status" not in sql_off

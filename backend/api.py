@@ -180,6 +180,7 @@ class FiltersIn(BaseModel):
     include_suggestive: bool = False
     include_mature: bool = False
     readable_only: bool = False
+    completed_only: bool = False
     format: Literal["any", "oneshot", "short_series", "series"] = "any"
 
 

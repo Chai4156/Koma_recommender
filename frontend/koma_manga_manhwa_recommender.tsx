@@ -22,6 +22,7 @@ export interface Filters {
   include_suggestive: boolean;
   include_mature: boolean;
   readable_only: boolean;
+  completed_only?: boolean;
   format: SeriesFormatFilter;
 }
 
@@ -288,6 +289,7 @@ const DEFAULT_FILTERS: Filters = {
   include_suggestive: false,
   include_mature: false,
   readable_only: false,
+  completed_only: false,
   format: 'any',
 };
 
@@ -921,6 +923,7 @@ function applyFiltersToCatalog(items: SeriesItem[], filters: Filters): SeriesIte
   return items.filter((item) => {
     if (filters.type !== 'all' && item.type !== filters.type) return false;
     if (filters.readable_only && !item.readable) return false;
+    if (filters.completed_only && (item.status ?? '').toLowerCase() !== 'completed') return false;
     if (filters.format !== 'any' && item.format !== filters.format) return false;
     if (item.content_rating === 'erotica' && !filters.include_mature) return false;
     if (item.content_rating === 'suggestive' && !filters.include_suggestive) return false;
@@ -2563,6 +2566,28 @@ const FilterBar: React.FC<FilterBarProps> = ({
               <span className="h-2.5 w-2.5 rounded-full bg-white shadow-xs" />
             </span>
             <span>Official English only</span>
+          </button>
+
+          {/* Toggle: Completed only */}
+          <button
+            type="button"
+            role="switch"
+            aria-checked={Boolean(filters.completed_only)}
+            onClick={() => onChangeFilter({ completed_only: !filters.completed_only })}
+            className={`inline-flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
+              filters.completed_only
+                ? 'border-indigo-500/40 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300'
+                : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)] hover:text-[var(--ink)]'
+            }`}
+          >
+            <span
+              className={`h-3.5 w-6 rounded-full p-0.5 transition-colors flex items-center ${
+                filters.completed_only ? 'bg-[var(--accent)] justify-end' : 'bg-[var(--border)] justify-start'
+              }`}
+            >
+              <span className="h-2.5 w-2.5 rounded-full bg-white shadow-xs" />
+            </span>
+            <span>Completed only</span>
           </button>
 
           {/* Toggle: Include suggestive */}
@@ -5299,6 +5324,7 @@ const filtersEqual = (a: Filters, b: Filters): boolean =>
   a.type === b.type &&
   a.format === b.format &&
   a.readable_only === b.readable_only &&
+  Boolean(a.completed_only) === Boolean(b.completed_only) &&
   a.include_suggestive === b.include_suggestive &&
   a.include_mature === b.include_mature;
 
@@ -5466,6 +5492,7 @@ const SnapshotPage: React.FC<SnapshotPageProps> = ({
       filterBadges.push(snapshot.filters.format.replace('_', ' '));
     }
     if (snapshot.filters.readable_only) filterBadges.push('Official English');
+    if (snapshot.filters.completed_only) filterBadges.push('Completed only');
     if (snapshot.filters.include_suggestive) filterBadges.push('Suggestive');
     if (snapshot.filters.include_mature) filterBadges.push('18+');
   }
@@ -6169,6 +6196,7 @@ export default function App() {
     filters.type !== 'all' ||
     filters.format !== 'any' ||
     filters.readable_only ||
+    Boolean(filters.completed_only) ||
     filters.include_suggestive ||
     filters.include_mature;
 

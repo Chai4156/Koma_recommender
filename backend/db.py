@@ -458,6 +458,9 @@ class CatalogDB:
         if f.get("readable_only") or intent.get("readable_only"):
             clauses.append("m.readable = 1")
 
+        if f.get("completed_only"):
+            clauses.append("LOWER(COALESCE(m.status, '')) = 'completed'")
+
         if exclude_ids:
             excl_list = sorted(exclude_ids)
             placeholders = ",".join("?" for _ in excl_list)
