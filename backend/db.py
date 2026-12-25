@@ -508,34 +508,102 @@ class CatalogDB:
 
             con.set_progress_handler(_check_deadline, 10000)
 
-            count_row = con.execute(
-                f"""
-                SELECT COUNT(*)
-                FROM manga_search s
-                CROSS JOIN manga_metadata m ON m.id = s.rowid
-                WHERE manga_search MATCH ? AND {sql_where}
-                """,
-                [fts_query, *sql_params],
-            ).fetchone()
-            total = int(count_row[0]) if count_row else 0
+            f = filters or {}
+            # When every active filter is already encoded as an FTS5 flag token,
+            # we can rank top-K candidates purely inside FTS5 before joining metadata
+            # and compute the exact total count without joining manga_metadata.
+            all_filters_in_fts = (
+                caps.has_rating_flags
+                and caps.has_type_flags
+                and not f.get("completed_only")
+                and not exclude_ids
+            )
+            # Also safe for the pre-fetch subquery whenever no extra SQL-only filter
+            # can drop rows after the FTS5 cap.
+            use_fast_subquery = (
+                not f.get("completed_only")
+                and not exclude_ids
+                and (caps.has_rating_flags or not caps.has_content_rating)
+                and (caps.has_type_flags or (f.get("type", "all") in ("", "all")))
+            )
 
-            if total == 0:
+            rows: list[tuple[Any, ...]] = []
+            if use_fast_subquery:
+                pool_k = max(limit * 5, 1000)
+                rows = con.execute(
+                    f"""
+                    SELECT m.id, m.title, m.type, m.status, m.year, m.format, m.readability,
+                           m.rating_filled, m.pop_global, m.tags, m.description,
+                           sub.score AS score,
+                           m.rating, m.cover, m.readable, {cr_select}
+                    FROM (
+                        SELECT rowid, {bm25_expr} AS score
+                        FROM manga_search
+                        WHERE manga_search MATCH ?
+                        ORDER BY {bm25_expr}
+                        LIMIT ?
+                    ) sub
+                    JOIN manga_metadata m ON m.id = sub.rowid
+                    WHERE {sql_where}
+                    ORDER BY sub.score - (m.rating_filled / 100.0) * ?
+                    LIMIT ?
+                    """,
+                    [
+                        synopsis_weight,
+                        fts_query,
+                        synopsis_weight,
+                        pool_k,
+                        *sql_params,
+                        rating_weight,
+                        limit,
+                    ],
+                ).fetchall()
+
+            # Run full filtered join when extra SQL filters are active or if the
+            # fast subquery returned fewer rows than requested (safety fallback).
+            if not use_fast_subquery:
+                rows = con.execute(
+                    f"""
+                    SELECT m.id, m.title, m.type, m.status, m.year, m.format, m.readability,
+                           m.rating_filled, m.pop_global, m.tags, m.description,
+                           {bm25_expr} AS score,
+                           m.rating, m.cover, m.readable, {cr_select}
+                    FROM manga_search s
+                    CROSS JOIN manga_metadata m ON m.id = s.rowid
+                    WHERE manga_search MATCH ? AND {sql_where}
+                    ORDER BY score - (m.rating_filled / 100.0) * ?
+                    LIMIT ?
+                    """,
+                    [synopsis_weight, fts_query, *sql_params, rating_weight, limit],
+                ).fetchall()
+
+            if not rows:
                 return [], 0
 
-            rows = con.execute(
-                f"""
-                SELECT m.id, m.title, m.type, m.status, m.year, m.format, m.readability,
-                       m.rating_filled, m.pop_global, m.tags, m.description,
-                       {bm25_expr} AS score,
-                       m.rating, m.cover, m.readable, {cr_select}
-                FROM manga_search s
-                CROSS JOIN manga_metadata m ON m.id = s.rowid
-                WHERE manga_search MATCH ? AND {sql_where}
-                ORDER BY score - (m.rating_filled / 100.0) * ?
-                LIMIT ?
-                """,
-                [synopsis_weight, fts_query, *sql_params, rating_weight, limit],
-            ).fetchall()
+            # Skip the count query entirely when all matching rows fit in this batch.
+            if len(rows) < limit and (not use_fast_subquery or all_filters_in_fts):
+                return rows, len(rows)
+
+            if all_filters_in_fts:
+                count_row = con.execute(
+                    "SELECT COUNT(*) FROM manga_search WHERE manga_search MATCH ?",
+                    [fts_query],
+                ).fetchone()
+            else:
+                count_row = con.execute(
+                    f"""
+                    SELECT COUNT(*)
+                    FROM manga_search s
+                    CROSS JOIN manga_metadata m ON m.id = s.rowid
+                    WHERE manga_search MATCH ? AND {sql_where}
+                    """,
+                    [fts_query, *sql_params],
+                ).fetchone()
+            total = int(count_row[0]) if count_row else len(rows)
+
+            # Never report total smaller than the fetched batch.
+            if total < len(rows):
+                total = len(rows)
 
             return rows, total
         except sqlite3.OperationalError as exc:

@@ -1420,3 +1420,24 @@ def test_completed_only_filter_clause(test_env):
         None,
     )
     assert "m.status" not in sql_off
+
+
+def test_decoupled_fetch_candidates_parity(test_env):
+    fq = 'tags:"action" AND flags:"rating_safe"'
+    rows_fast, total_fast = catalog_db.fetch_candidates(
+        fq,
+        filters={"type": "all"},
+        limit=13,
+    )
+    assert len(rows_fast) == 13
+    assert total_fast >= 13
+    assert all(r[15] == "safe" for r in rows_fast)
+
+    # Filtering with completed_only uses the full filtered path and returns exact subset count
+    rows_comp, total_comp = catalog_db.fetch_candidates(
+        fq,
+        filters={"type": "all", "completed_only": True},
+        limit=13,
+    )
+    assert all((r[3] or "").lower() == "completed" for r in rows_comp)
+    assert total_comp <= total_fast
