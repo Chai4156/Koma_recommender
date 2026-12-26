@@ -1441,3 +1441,32 @@ def test_decoupled_fetch_candidates_parity(test_env):
     )
     assert all((r[3] or "").lower() == "completed" for r in rows_comp)
     assert total_comp <= total_fast
+
+
+def test_model_balancer_exponential_backoff_with_jitter(monkeypatch: pytest.MonkeyPatch):
+    balancer = router.ModelLoadBalancer()
+    model = "gemini-3.5-flash-lite"
+
+    # Pin jitter to upper bound (1.0) to verify deterministic doubling & cap
+    monkeypatch.setattr(router.random, "uniform", lambda _a, b: b)
+    cd1 = balancer.record_error(model, RuntimeError("429 RESOURCE_EXHAUSTED"))
+    cd2 = balancer.record_error(model, RuntimeError("429 RESOURCE_EXHAUSTED"))
+    cd3 = balancer.record_error(model, RuntimeError("429 RESOURCE_EXHAUSTED"))
+    assert cd1 == balancer.COOLDOWN_429_S
+    assert cd2 == balancer.COOLDOWN_429_S * 2
+    assert cd3 == balancer.COOLDOWN_429_S * 4
+    assert balancer.consecutive_errors(model) == 3
+
+    # Verify cap is enforced on repeated failures
+    for _ in range(6):
+        cd_cap = balancer.record_error(model, RuntimeError("429 RESOURCE_EXHAUSTED"))
+    assert cd_cap == balancer.COOLDOWN_429_MAX_S
+
+    # Success resets consecutive failures back to base cooldown
+    balancer.record_success(model)
+    assert balancer.consecutive_errors(model) == 0
+
+    # Verify lower bound of equal jitter (0.5x)
+    monkeypatch.setattr(router.random, "uniform", lambda a, _b: a)
+    cd_low = balancer.record_error(model, RuntimeError("503 UNAVAILABLE"))
+    assert cd_low == balancer.COOLDOWN_503_S * 0.5

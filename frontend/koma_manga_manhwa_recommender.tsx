@@ -1058,8 +1058,51 @@ async function requestJson<TRes>(path: string, init: RequestInit): Promise<TRes>
   return (await res.json()) as TRes;
 }
 
-async function getJson<TRes>(path: string, signal?: AbortSignal): Promise<TRes> {
-  return requestJson<TRes>(path, { method: 'GET', signal });
+function computeBackoffDelayMs(
+  attempt: number,
+  baseMs: number,
+  maxMs: number,
+  retryAfterSeconds?: number
+): number {
+  const expMs = Math.min(maxMs, baseMs * Math.pow(2, Math.max(0, attempt)));
+  // Full jitter in [0, expMs], floored at server Retry-After when present
+  const jittered = Math.round(Math.random() * expMs);
+  const floorMs = retryAfterSeconds ? Math.min(maxMs, retryAfterSeconds * 1000) : 0;
+  return Math.max(floorMs, jittered);
+}
+
+const TRANSIENT_GET_STATUSES = new Set([502, 503, 504]);
+
+async function getJson<TRes>(
+  path: string,
+  signal?: AbortSignal,
+  maxRetries = 2
+): Promise<TRes> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      return await requestJson<TRes>(path, { method: 'GET', signal });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        throw err;
+      }
+      lastErr = err;
+      const isTransient =
+        err instanceof ApiClientError &&
+        (err.kind === 'network' || TRANSIENT_GET_STATUSES.has(err.status));
+      if (!isTransient || attempt >= maxRetries) {
+        throw err;
+      }
+      const delayMs = computeBackoffDelayMs(
+        attempt,
+        300,
+        2500,
+        err.retryAfterSeconds
+      );
+      await waitWithAbort(delayMs, signal);
+    }
+  }
+  throw lastErr;
 }
 
 async function postJson<TReq, TRes>(
@@ -2892,13 +2935,33 @@ const NoticeBanners: React.FC<NoticeBannersProps> = ({
   skippedTitles,
 }) => {
   const [cooldown, setCooldown] = useState(0);
+  const attemptsRef = useRef(0);
 
   useEffect(() => {
-    const secs = error?.retryAfterSeconds ?? 0;
-    if (!error || secs <= 0) {
+    if (!error) {
+      attemptsRef.current = 0;
       setCooldown(0);
       return;
     }
+
+    const shouldBackoff =
+      (error.retryAfterSeconds ?? 0) > 0 ||
+      error.kind === 'busy' ||
+      error.kind === 'rate_limit' ||
+      error.kind === 'network';
+
+    if (!shouldBackoff) {
+      attemptsRef.current = 0;
+      setCooldown(0);
+      return;
+    }
+
+    attemptsRef.current += 1;
+    const expSecs = Math.min(30, 2 * Math.pow(2, Math.min(attemptsRef.current - 1, 4)));
+    // Equal jitter in [0.5 * expSecs, expSecs], respecting server Retry-After
+    const jitteredSecs = Math.max(1, Math.round(expSecs * (0.5 + Math.random() * 0.5)));
+    const secs = Math.min(120, Math.max(error.retryAfterSeconds ?? 0, jitteredSecs));
+
     setCooldown(secs);
     const id = window.setInterval(() => {
       setCooldown((prev) => {

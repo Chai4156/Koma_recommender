@@ -7,6 +7,7 @@ import hashlib
 import json
 import math
 import os
+import random
 import re
 import threading
 import time
@@ -205,12 +206,16 @@ def _call_gemini(model: str, user_text: str) -> str | None:
 
 
 class ModelLoadBalancer:
-    """Thread-safe least-loaded model selector with per-model RPM/RPD tracking and cooldowns."""
+    """Thread-safe least-loaded model selector with exponential-backoff + jitter cooldowns."""
 
     COOLDOWN_429_S = 45.0
+    COOLDOWN_429_MAX_S = 600.0
     COOLDOWN_503_S = 15.0
+    COOLDOWN_503_MAX_S = 180.0
     COOLDOWN_404_S = 3600.0
     COOLDOWN_ERR_S = 10.0
+    COOLDOWN_ERR_MAX_S = 120.0
+    MAX_BACKOFF_EXP = 6
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -218,6 +223,7 @@ class ModelLoadBalancer:
         self._rpd_hits: dict[str, int] = defaultdict(int)
         self._rpd_day: str = self._today_utc()
         self._cooldown_until: dict[str, float] = {}
+        self._consec_errors: dict[str, int] = defaultdict(int)
         self._rr_cursor: int = 0
 
     @staticmethod
@@ -285,26 +291,42 @@ class ModelLoadBalancer:
     def record_success(self, model: str) -> None:
         with self._lock:
             self._cooldown_until.pop(model, None)
+            self._consec_errors.pop(model, None)
 
-    def record_error(self, model: str, exc: Exception | None = None) -> None:
+    @classmethod
+    def compute_backoff_s(cls, base_s: float, max_s: float, failures: int) -> float:
+        """Capped exponential backoff with equal jitter in [0.5 * delay, delay]."""
+        exp = max(0, min(failures - 1, cls.MAX_BACKOFF_EXP))
+        capped = min(max_s, base_s * (2 ** exp))
+        return capped * random.uniform(0.5, 1.0)
+
+    def consecutive_errors(self, model: str) -> int:
+        with self._lock:
+            return self._consec_errors.get(model, 0)
+
+    def record_error(self, model: str, exc: Exception | None = None) -> float:
         now = time.monotonic()
         msg = f"{type(exc).__name__}: {exc}".lower() if exc else ""
-        if "429" in msg or "resource_exhausted" in msg or "quota" in msg:
-            cd = self.COOLDOWN_429_S
-        elif "404" in msg or "not_found" in msg:
-            cd = self.COOLDOWN_404_S
-        elif "503" in msg or "500" in msg or "unavailable" in msg or "high demand" in msg:
-            cd = self.COOLDOWN_503_S
-        else:
-            cd = self.COOLDOWN_ERR_S
         with self._lock:
+            failures = self._consec_errors.get(model, 0) + 1
+            self._consec_errors[model] = failures
+            if "429" in msg or "resource_exhausted" in msg or "quota" in msg:
+                cd = self.compute_backoff_s(self.COOLDOWN_429_S, self.COOLDOWN_429_MAX_S, failures)
+            elif "404" in msg or "not_found" in msg:
+                cd = self.COOLDOWN_404_S
+            elif "503" in msg or "500" in msg or "unavailable" in msg or "high demand" in msg:
+                cd = self.compute_backoff_s(self.COOLDOWN_503_S, self.COOLDOWN_503_MAX_S, failures)
+            else:
+                cd = self.compute_backoff_s(self.COOLDOWN_ERR_S, self.COOLDOWN_ERR_MAX_S, failures)
             self._cooldown_until[model] = max(self._cooldown_until.get(model, 0.0), now + cd)
+            return cd
 
     def reset(self) -> None:
         with self._lock:
             self._rpm_hits.clear()
             self._rpd_hits.clear()
             self._cooldown_until.clear()
+            self._consec_errors.clear()
             self._rr_cursor = 0
 
 
